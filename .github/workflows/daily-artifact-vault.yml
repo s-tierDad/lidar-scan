@@ -1,0 +1,117 @@
+name: Preserve expiring Actions artifacts
+on:
+  schedule:
+    - cron: '23 5 * * *'
+  workflow_dispatch:
+  workflow_run:
+    workflows: ["Build unsigned IPA"]
+    types: [completed]
+  push:
+    branches: [main]
+    paths: ['.github/workflows/daily-artifact-vault.yml']
+
+permissions:
+  actions: read
+  contents: write
+
+concurrency:
+  group: daily-artifact-vault
+  cancel-in-progress: false
+
+jobs:
+  preserve:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Preserve and verify private original ZIP archives
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import hashlib, json, os, pathlib, re, subprocess, tempfile
+
+          repo = os.environ["GH_REPO"]
+          base = "repos/" + repo
+          def gh(*args):
+              return subprocess.check_output(["gh", *args])
+          def api(path):
+              return json.loads(gh("api", path))
+          def pages(path):
+              return json.loads(gh("api", "--paginate", "--slurp", path))
+          def require_private():
+              if api(base).get("private") is not True:
+                  raise RuntimeError("Refusing to preserve private archives in a non-private repository")
+          def release(tag):
+              require_private()
+              p = subprocess.run(["gh", "api", base + "/releases/tags/" + tag],
+                                 capture_output=True, text=True)
+              if p.returncode:
+                  if "HTTP 404" not in p.stderr:
+                      raise RuntimeError("Cannot read vault release " + tag + ": " + p.stderr)
+                  subprocess.run(["gh", "release", "create", tag, "--repo", repo,
+                                  "--target", "main", "--title", "Actions artifact vault " + tag,
+                                  "--notes", "Original Actions ZIPs, named by original artifact ID. SHA-256 and byte length verified before and after upload."],
+                                 check=True)
+              r = api(base + "/releases/tags/" + tag)
+              if r.get("draft") or not r.get("published_at"):
+                  raise RuntimeError("Vault release is not published")
+              return r
+          def assets(rid):
+              return [a for page in pages(base + "/releases/" + str(rid) + "/assets?per_page=100") for a in page]
+          def digest_file(path):
+              h = hashlib.sha256()
+              with path.open("rb") as f:
+                  for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                      h.update(chunk)
+              return "sha256:" + h.hexdigest()
+
+          require_private()
+          originals = [a for page in pages(base + "/actions/artifacts?per_page=100")
+                       for a in page["artifacts"] if not a["expired"]]
+          verified = 0
+          failed = []
+          for a in originals:
+              aid = str(a["id"])
+              try:
+                  tag = "actions-vault-" + a["created_at"][:10]
+                  safe_name = re.sub(r"[^A-Za-z0-9_-]", "_", a["name"])[:100]
+                  name = "artifact_" + aid + "_" + safe_name + ".zip"
+                  r = release(tag)
+                  rid = r["id"]
+                  candidates = [x for x in assets(rid) if x["name"].startswith("artifact_" + aid + "_")]
+                  expected_size = a["size_in_bytes"]
+                  expected_digest = a.get("digest")
+                  if len(candidates) > 1:
+                      raise RuntimeError("Duplicate archive IDs in release " + tag)
+                  if expected_size <= 0:
+                      raise RuntimeError("Invalid original size")
+                  with tempfile.TemporaryDirectory() as td:
+                      path = pathlib.Path(td) / name
+                      if not candidates or not expected_digest:
+                          if expected_size >= 2 * 1024**3:
+                              raise RuntimeError("Original exceeds single Release asset limit")
+                          with path.open("wb") as out:
+                              subprocess.run(["gh", "api", base + "/actions/artifacts/" + aid + "/zip"],
+                                             stdout=out, check=True)
+                          actual_digest = digest_file(path)
+                          if path.stat().st_size != expected_size or (expected_digest and actual_digest != expected_digest):
+                              raise RuntimeError("Downloaded original integrity mismatch")
+                          expected_digest = actual_digest
+                      if not candidates:
+                          require_private()
+                          subprocess.run(["gh", "release", "upload", tag, str(path), "--repo", repo], check=True)
+                      matches = [x for x in assets(rid) if x["name"].startswith("artifact_" + aid + "_")]
+                      if (len(matches) != 1 or matches[0]["state"] != "uploaded"
+                          or matches[0]["size"] != expected_size or matches[0].get("digest") != expected_digest):
+                          raise RuntimeError("Release archive integrity mismatch or missing digest")
+                      verified += 1
+                      print("Verified", aid, name, expected_digest, expected_size, flush=True)
+              except Exception as exc:
+                  failed.append(aid)
+                  print("FAILED", aid, a["name"], str(exc), flush=True)
+          print("Verified", verified, "of", len(originals), "unexpired artifacts")
+          if failed:
+              raise SystemExit("Unprotected artifact IDs: " + ", ".join(failed))
+          PY
