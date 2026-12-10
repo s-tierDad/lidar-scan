@@ -9,6 +9,9 @@ on:
     branches: [main]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: macos-15
@@ -44,13 +47,28 @@ jobs:
           cp -R "$APP" Payload/
           zip -qr LidarScan-unsigned.ipa Payload
 
+      # Releases don't count against the account's Actions artifact storage quota,
+      # so the IPA always lands somewhere downloadable.
+      - name: Publish IPA as a GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="build-${{ github.run_number }}"
+          gh release create "$TAG" LidarScan-unsigned.ipa \
+            --repo "${{ github.repository }}" \
+            --title "LidarScan build ${{ github.run_number }}" \
+            --notes "Unsigned IPA from commit ${{ github.sha }}. Install with Sideloadly." \
+            --prerelease
+
       - uses: actions/upload-artifact@v4
+        continue-on-error: true
         with:
           name: LidarScan-unsigned-ipa
           path: LidarScan-unsigned.ipa
 
       - uses: actions/upload-artifact@v4
         if: failure()
+        continue-on-error: true
         with:
           name: build-log
           path: build.log
