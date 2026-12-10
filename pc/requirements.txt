@@ -1,0 +1,6 @@
+numpy
+scipy
+pillow
+trimesh
+xatlas
+open3d

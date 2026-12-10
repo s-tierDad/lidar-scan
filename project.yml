@@ -1,0 +1,51 @@
+name: LidarScan
+options:
+  bundleIdPrefix: com.nomad
+  deploymentTarget:
+    iOS: "16.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    PRODUCT_BUNDLE_IDENTIFIER: com.nomad.lidarscan
+    TARGETED_DEVICE_FAMILY: "1,2"
+targets:
+  LidarScan:
+    type: application
+    platform: iOS
+    sources:
+      - path: Sources
+        excludes:
+          - Info.plist
+    info:
+      path: Sources/Info.plist
+      properties:
+        CFBundleDisplayName: LiDAR Scan
+        CFBundleName: LidarScan
+        UILaunchScreen: {}
+        NSCameraUsageDescription: The camera and LiDAR scanner are used to capture a 3D scan of your surroundings.
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
+        UIRequiredDeviceCapabilities:
+          - arm64
+          - arkit
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+schemes:
+  LidarScan:
+    build:
+      targets:
+        LidarScan: all
+    run:
+      config: Debug
+    archive:
+      config: Release
