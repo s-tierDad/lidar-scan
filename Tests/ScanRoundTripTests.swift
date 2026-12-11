@@ -5,6 +5,20 @@ import simd
 @testable import LidarScan
 
 final class ScanRoundTripTests: XCTestCase {
+    func testRepeatedViewsDoNotFillAnOrbit() {
+        var views = CaptureDirections()
+        XCTAssertNil(views.guidance)
+        for _ in 0..<88 { views.observe(x: 0, y: 0, z: 1) }
+        XCTAssertEqual(views.level, [0])
+        for i in 0..<8 {
+            let theta = Double(i) * .pi / 4
+            views.observe(x: sin(theta), y: 0, z: cos(theta))
+            views.observe(x: sin(theta), y: 1, z: cos(theta))
+        }
+        XCTAssertEqual(views.level.count, 8)
+        XCTAssertEqual(views.upper.count, 8)
+    }
+
     func testTrimmedUSDZPreservesTriangleAndUVs() throws {
         let scene = SCNScene()
         let triangle = SCNGeometry(sources: [

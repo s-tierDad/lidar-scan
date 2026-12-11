@@ -22,6 +22,8 @@ struct GuidedObjectView: View {
         if #available(iOS 17.4, *), cues.contains(.objectNotDetected) { return "Automatic detection missed. Adjust the box by hand or aim again." }
         return nil
     }
+    @State private var inspectCoverage = false
+    @State private var directions = CaptureDirections()
     @State private var confirmStop = false
 
     var body: some View {
@@ -29,6 +31,9 @@ struct GuidedObjectView: View {
             ObjectBuildView(folder: folder)
         } else {
             VStack {
+                if inspectCoverage, case .capturing = session.state {
+                    ObjectCapturePointCloudView(session: session).showShotLocations()
+                } else {
                 ObjectCaptureView(session: session)
                     .overlay {
                         if case .ready = session.state {
@@ -37,6 +42,7 @@ struct GuidedObjectView: View {
                                 .allowsHitTesting(false).accessibilityHidden(true)
                         }
                     }
+                }
                 if let feedback {
                     Label(feedback, systemImage: "exclamationmark.triangle").font(.callout)
                         .accessibilityElement(children: .combine)
@@ -56,6 +62,8 @@ struct GuidedObjectView: View {
                     }
                 case .capturing:
                     Text("\(session.numberOfShotsTaken) photos · Subject box locked. Walk around the object and keep it still.")
+                    Button(inspectCoverage ? "Return to camera" : "Inspect 3D coverage") { inspectCoverage.toggle() }
+                    if let guidance = directions.guidance { Text(guidance).font(.footnote) }
                     if session.userCompletedScanPass {
                         Button("Add a pass from another height") { session.beginNewScanPass() }
                     }
@@ -72,6 +80,10 @@ struct GuidedObjectView: View {
                 .disabled(session.state == .finishing)
             }
             .padding().buttonStyle(.bordered).multilineTextAlignment(.center)
+            .task(id: session.state == .capturing) {
+                guard case .capturing = session.state, let folder else { return }
+                if #available(iOS 18.0, *) { await trackDirections(in: folder.appendingPathComponent("images")) }
+            }
             .confirmationDialog("End this capture?", isPresented: $confirmStop) {
                 Button("Save photos and build") { session.finish() }
                 Button("Cancel capture", role: .destructive) { session.cancel(); dismiss() }
@@ -89,6 +101,24 @@ struct GuidedObjectView: View {
             }
         }
     }
+    @available(iOS 18.0, *)
+    @MainActor private func trackDirections(in images: URL) async {
+        var processed = Set<URL>()
+        while !Task.isCancelled {
+            let files = (try? FileManager.default.contentsOfDirectory(at: images, includingPropertiesForKeys: nil)) ?? []
+            let photos = files.filter { !processed.contains($0) && ["heic","jpg","jpeg"].contains($0.pathExtension.lowercased()) }.sorted { $0.lastPathComponent < $1.lastPathComponent }
+            for file in photos.prefix(3) {
+                guard !Task.isCancelled else { return }
+                guard let sample = try? await PhotogrammetrySample(contentsOf: file) else { continue }
+                processed.insert(file)
+                guard let box = sample.boundingBox, let camera = sample.camera else { continue }
+                let delta = camera.transform.columns.3 - box.columns.3
+                directions.observe(x: Double(delta.x), y: Double(delta.y), z: Double(delta.z))
+            }
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+        }
+    }
+
 }
 
 @available(iOS 17.0, *)
