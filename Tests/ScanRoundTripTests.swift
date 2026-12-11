@@ -26,6 +26,13 @@ final class ScanRoundTripTests: XCTestCase {
             SCNGeometrySource(textureCoordinates: [.zero, CGPoint(x: 1,y: 0), CGPoint(x: 0,y: 1)])
         ], elements: [SCNGeometryElement(indices: [UInt32(0),1,2], primitiveType: .triangles)])
         triangle.firstMaterial = SCNMaterial()
+        let texture = UIGraphicsImageRenderer(size: CGSize(width: 16, height: 16)).image { context in
+            UIColor.red.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 8, height: 16))
+            UIColor.blue.setFill()
+            context.fill(CGRect(x: 8, y: 0, width: 8, height: 16))
+        }
+        triangle.firstMaterial?.diffuse.contents = texture
         scene.rootNode.addChildNode(SCNNode(geometry: triangle))
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".usdz")
         defer { try? FileManager.default.removeItem(at: file) }

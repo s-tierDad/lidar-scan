@@ -140,9 +140,22 @@ func writeTrimmedModel(_ scene: SCNScene, to url: URL) throws {
         }
         return sum
     }
+    func hasDiffuseMap(_ root: SCNNode) -> Bool {
+        var found = false
+        root.enumerateChildNodes { node, _ in
+            guard let geometry = node.geometry, !geometry.sources(for: .texcoord).isEmpty else { return }
+            for material in geometry.materials {
+                if let content = material.diffuse.contents, !(content is UIColor), !(content is NSNumber) {
+                    found = true
+                }
+            }
+        }
+        return found
+    }
+    let expectsTexture = hasDiffuseMap(scene.rootNode)
     let inputFaces = faces(scene.rootNode)
     guard inputFaces > 0 else { throw CocoaError(.fileWriteInvalidFileName) }
     try MDLAsset(scnScene: scene).export(to: url)
     let reopened = try SCNScene(url: url)
-    guard faces(reopened.rootNode) == inputFaces else { throw CocoaError(.fileReadCorruptFile) }
+    guard faces(reopened.rootNode) == inputFaces, !expectsTexture || hasDiffuseMap(reopened.rootNode) else { throw CocoaError(.fileReadCorruptFile) }
 }
