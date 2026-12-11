@@ -7,6 +7,8 @@ struct ModelTrimView: View {
     let file: URL
     @Environment(\.dismiss) private var dismiss
     @State private var view = SCNView()
+    @State private var paint = false
+    @State private var ink = Color.orange
     @State private var cutting = false
     @State private var points: [CGPoint] = []
     @State private var undoStack: [[(SCNNode, SCNGeometry)]] = []
@@ -25,6 +27,12 @@ struct ModelTrimView: View {
                 Button("Save copy") { save() }.disabled(undoStack.isEmpty || saved != nil)
             }.padding(.horizontal)
             Picker("Tool", selection: $cutting) { Text("Orbit").tag(false); Text("Lasso cut").tag(true) }.pickerStyle(.segmented)
+            if cutting {
+                HStack {
+                    Toggle("Paint lassoed faces", isOn: $paint)
+                    if paint { ColorPicker("Color", selection: $ink, supportsOpacity: false) }
+                }
+            }
             ZStack {
                 TrimViewport(view: view)
                 if cutting {
@@ -39,7 +47,7 @@ struct ModelTrimView: View {
                         .onEnded { _ in cut(); points.removeAll() })
                 }
             }
-            Text(cutting ? "Outline unwanted pieces with Pencil or finger. The cut goes through all layers inside the outline." : "Rotate and zoom to separate the unwanted piece from your subject.").font(.footnote)
+            Text(cutting ? "Outline faces with Pencil or finger. The lasso affects every layer inside its outline." : "Rotate and zoom to separate the unwanted piece from your subject.").font(.footnote)
             if !message.isEmpty { Text(message).font(.footnote) }
             if let saved { ShareLink("Share trimmed USDZ", item: saved) }
         }.padding()
@@ -77,6 +85,7 @@ struct ModelTrimView: View {
             }
             var removed = false
             var elements = [SCNGeometryElement]()
+            var painted = [UInt32]()
             for el in geo.elements {
                 let width = el.bytesPerIndex
                 guard el.primitiveType == .triangles, [1,2,4].contains(width),
@@ -95,7 +104,7 @@ struct ModelTrimView: View {
                         if pos.count == 3 {
                             let c = SCNVector3(pos.map(\.x).reduce(0,+)/3, pos.map(\.y).reduce(0,+)/3, pos.map(\.z).reduce(0,+)/3)
                             let pixel = view.projectPoint(node.convertPosition(c, to: nil))
-                            if (0...1).contains(pixel.z), path.contains(CGPoint(x: CGFloat(pixel.x), y: CGFloat(pixel.y))) { removed = true; continue }
+                            if (0...1).contains(pixel.z), path.contains(CGPoint(x: CGFloat(pixel.x), y: CGFloat(pixel.y))) { removed = true; if paint { painted.append(contentsOf: ids) }; continue }
                         }
                         kept.append(contentsOf: ids)
                     }
@@ -104,13 +113,21 @@ struct ModelTrimView: View {
             }
             if removed {
                 changed.append((node,geo))
+                var materials = geo.materials
+                if !painted.isEmpty {
+                    materials = elements.indices.map { materials.isEmpty ? SCNMaterial() : materials[$0 % materials.count] }
+                    let swatch = SCNMaterial()
+                    swatch.diffuse.contents = UIColor(ink)
+                    materials.append(swatch)
+                    elements.append(SCNGeometryElement(indices: painted, primitiveType: .triangles))
+                }
                 let trimmed = SCNGeometry(sources: geo.sources, elements: elements)
-                trimmed.materials = geo.materials
+                trimmed.materials = materials
                 node.geometry = trimmed
             }
         }
         if changed.isEmpty { message = "No triangle centres fell inside the outline." }
-        else { undoStack.append(changed); saved = nil; message = "Cut applied. Rotate to check both sides before saving." }
+        else { undoStack.append(changed); saved = nil; message = "Edit applied. Rotate to check both sides before saving." }
     }
 
     private func save() {
