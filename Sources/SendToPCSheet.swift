@@ -8,6 +8,7 @@ struct SendToPCSheet: View {
     @State private var pinText = ""
     @State private var manual = ""
     @State private var showManual = false
+    @State private var showScanner = false
 
     var body: some View {
         NavigationStack {
@@ -22,6 +23,12 @@ struct SendToPCSheet: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Close") { link.cancel(); link.stopSearching(); dismiss() }
                 }
+            }
+        }
+        .sheet(isPresented: $showScanner) {
+            PairScannerView { code in
+                let pc = link.pair(code)
+                link.send(scan: scan, to: pc, pin: code.pin)
             }
         }
         .onAppear { link.startSearching() }
@@ -62,6 +69,9 @@ struct SendToPCSheet: View {
                 } label: { Text("Send").frame(maxWidth: .infinity).padding(.vertical, 8) }
                 .buttonStyle(.borderedProminent)
                 .disabled(pinText.count != 6)
+                Button { showScanner = true } label: {
+                    Label("Scan the QR code instead", systemImage: "qrcode.viewfinder")
+                }
                 Text("Only needed once per PC.").font(.footnote).foregroundStyle(.secondary)
             }
         default:
@@ -106,6 +116,12 @@ struct SendToPCSheet: View {
             }
             .buttonStyle(.borderedProminent)
             .disabled(link.selected == nil)
+
+            Button { showScanner = true } label: {
+                Label("Scan pairing code on PC", systemImage: "qrcode.viewfinder")
+                    .frame(maxWidth: .infinity).padding(.vertical, 10)
+            }
+            .buttonStyle(.bordered)
 
             DisclosureGroup("Type the PC's address instead", isExpanded: $showManual) {
                 HStack {

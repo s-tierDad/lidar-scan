@@ -23,7 +23,7 @@ import time
 import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, unquote, urlparse
+from urllib.parse import parse_qs, quote, unquote, urlparse
 
 PORT = int(os.environ.get("LIDARSCAN_PORT", "8765"))
 HERE = Path(__file__).resolve().parent
@@ -219,6 +219,33 @@ def advertise(ip: str):
     return zc, info
 
 
+def pairing_url(ip: str) -> str:
+    return f"lidarscan://pair?u={quote(f'http://{ip}:{PORT}', safe='')}&p={State.cfg['pin']}&n={quote(State.name, safe='')}"
+
+
+def show_pairing_qr(url: str) -> None:
+    """QR code in the console and as a picture window: the phone scans it once, no typing."""
+    try:
+        import qrcode
+    except ImportError:
+        print("   (qrcode not installed: pair by PIN instead)")
+        return
+    qr = qrcode.QRCode(border=2, error_correction=qrcode.constants.ERROR_CORRECT_M)
+    qr.add_data(url)
+    qr.make(fit=True)
+    try:
+        qr.print_ascii(invert=True)
+    except Exception:
+        pass
+    try:
+        img_path = HERE / "pair_qr.png"
+        qr.make_image(fill_color="black", back_color="white").save(img_path)
+        if os.name == "nt":
+            os.startfile(img_path)  # opens in Photos so it's big and easy to scan
+    except Exception:
+        pass
+
+
 def main() -> int:
     State.cfg = load_config()
     root = Path(State.cfg["root"])
@@ -239,9 +266,11 @@ def main() -> int:
     print(f"  PIN     : {State.cfg['pin']}     (type it once on the phone)")
     print(f"  Saves to: {root}")
     print(bar)
-    print("  On the iPhone: open a scan -> Send to PC.")
+    print("  On the iPhone: open a scan -> Send to PC -> Scan pairing code,")
+    print("  and point it at the QR code (also opened as a picture).")
     print("  Phone and PC must be on the same Wi-Fi (or PC on the phone's hotspot).")
     print("  If Windows Firewall asks, tick 'Private networks' and click Allow.\n")
+    show_pairing_qr(pairing_url(ip))
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:

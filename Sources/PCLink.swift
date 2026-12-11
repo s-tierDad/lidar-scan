@@ -84,6 +84,18 @@ final class PCLink: NSObject, ObservableObject, URLSessionTaskDelegate {
         if phase == .searching { phase = .idle }
     }
 
+    /// From the PC's QR code: remembers PC + PIN, then sends straight away.
+    func pair(_ code: PairingCode) -> PC {
+        let pc = PC(name: code.name, url: code.url)
+        savePIN(code.pin, for: pc)
+        Self.savedURL = pc.url
+        Self.savedName = pc.name
+        add(pc)
+        selected = pc
+        phase = .idle
+        return pc
+    }
+
     /// Manual address like "192.168.1.20" or "192.168.1.20:8765".
     func addManual(_ text: String) {
         var t = text.trimmingCharacters(in: .whitespaces)

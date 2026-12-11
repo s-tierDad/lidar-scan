@@ -108,6 +108,10 @@ private struct Overlay: View {
                 .padding(.horizontal, 14).padding(.vertical, 6)
                 .background(.ultraThinMaterial, in: Capsule())
                 Spacer()
+                Button { c.setExposureLock(!c.exposureLocked) } label: {
+                    Text(c.exposureLocked ? "AE·WB 🔒" : "AE·WB").font(.caption.bold()).padding(10)
+                        .background(c.exposureLocked ? Color.yellow.opacity(0.8) : Color.gray.opacity(0.6), in: Capsule())
+                }
                 Button { c.autoShutter.toggle() } label: {
                     Text(c.autoShutter ? "AUTO" : "MANUAL").font(.caption.bold()).padding(10)
                         .background(c.autoShutter ? Color.green.opacity(0.8) : Color.gray.opacity(0.6), in: Capsule())

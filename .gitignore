@@ -9,3 +9,4 @@ pc/receiver_config.json
 pc/.venv-receiver/
 pc/.venv/
 __pycache__/
+pc/pair_qr.png

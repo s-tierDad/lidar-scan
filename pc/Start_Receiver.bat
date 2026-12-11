@@ -18,7 +18,7 @@ if not defined PY (
 if not exist ".venv-receiver\Scripts\python.exe" (
   echo First run: setting up ^(one time, ~30 seconds^)...
   %PY% -m venv .venv-receiver || (echo Could not create the Python environment. & pause & exit /b 1)
-  ".venv-receiver\Scripts\python.exe" -m pip install --quiet --disable-pip-version-check zeroconf
 )
+".venv-receiver\Scripts\python.exe" -c "import zeroconf, qrcode, PIL" 2>nul || ".venv-receiver\Scripts\python.exe" -m pip install --quiet --disable-pip-version-check zeroconf qrcode pillow
 ".venv-receiver\Scripts\python.exe" receiver.py
 pause

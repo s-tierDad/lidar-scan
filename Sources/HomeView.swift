@@ -5,6 +5,7 @@ struct ContentView: View {
     @State private var scans: [ScanEntry] = []
     @State private var capturing: CaptureMode?
     @State private var path: [ScanEntry] = []
+    @State private var showVision = false
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -18,6 +19,10 @@ struct ContentView: View {
                         Button { capturing = mode } label: { ModeCard(mode: mode) }
                             .buttonStyle(.plain)
                     }
+
+                    Button { showVision = true } label: { VisionCard() }
+                        .buttonStyle(.plain)
+                        .fullScreenCover(isPresented: $showVision) { VisionScreen { showVision = false } }
 
                     TipsCard()
 
@@ -64,6 +69,28 @@ private struct ModeCard: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text(mode.title).font(.title3.bold())
                 Text(mode.subtitle).font(.subheadline).foregroundStyle(.secondary)
+            }
+            Spacer()
+            Image(systemName: "chevron.right").foregroundStyle(.secondary)
+        }
+        .padding()
+        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 18))
+    }
+}
+
+private struct VisionCard: View {
+    var body: some View {
+        HStack(spacing: 16) {
+            Image(systemName: "eye.trianglebadge.exclamationmark")
+                .font(.system(size: 30, weight: .semibold))
+                .frame(width: 56, height: 56)
+                .foregroundStyle(.white)
+                .background(LinearGradient(colors: [.purple, .red, .orange], startPoint: .topLeading, endPoint: .bottomTrailing),
+                            in: RoundedRectangle(cornerRadius: 14))
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Vision").font(.title3.bold())
+                Text("Heat-map, hunter, night, sonar, LiDAR-X — live, works in the dark")
+                    .font(.subheadline).foregroundStyle(.secondary)
             }
             Spacer()
             Image(systemName: "chevron.right").foregroundStyle(.secondary)

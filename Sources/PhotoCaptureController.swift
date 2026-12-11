@@ -1,5 +1,6 @@
 import Foundation
 import ARKit
+import AVFoundation
 import RealityKit
 import CoreImage
 import ImageIO
@@ -26,6 +27,7 @@ final class PhotoCaptureController: NSObject, ObservableObject, ARSessionDelegat
     @Published var autoShutter = true
     @Published var stillResolution = ""
     @Published var flash = false
+    @Published var exposureLocked = false
     @Published var attitude = Attitude()
 
     /// Live phone orientation for the on-screen level, aim ring and height gauge.
@@ -99,6 +101,7 @@ final class PhotoCaptureController: NSObject, ObservableObject, ARSessionDelegat
     }
 
     func pause() {
+        if exposureLocked { setExposureLock(false) }
         arView?.session.pause()
     }
 
@@ -123,6 +126,9 @@ final class PhotoCaptureController: NSObject, ObservableObject, ARSessionDelegat
         c += simd_normalize(SIMD3(fwd.x, 0, fwd.z)) * push
         coverage.setCenter(c)
         centerSet = true
+        // Objects: lock exposure + white balance so colour doesn't shift photo to photo (cleaner texture).
+        // Big equipment outdoors walks from sun to shade, so it stays automatic unless toggled.
+        if mode == .object { setExposureLock(true) }
         placeMarker(at: c)
         // Photos already taken still count once the center exists.
         for f in frames {
@@ -131,6 +137,25 @@ final class PhotoCaptureController: NSObject, ObservableObject, ARSessionDelegat
                             forward: -SIMD3(m.columns.2.x, m.columns.2.y, m.columns.2.z))
         }
         refreshUI(pos: pos, force: true)
+    }
+
+    /// Locks or releases exposure and white balance on the camera ARKit is using.
+    func setExposureLock(_ lock: Bool) {
+        guard let dev = ARWorldTrackingConfiguration.configurableCaptureDeviceForPrimaryCamera else { return }
+        do {
+            try dev.lockForConfiguration()
+            if lock {
+                if dev.isExposureModeSupported(.locked) { dev.exposureMode = .locked }
+                if dev.isWhiteBalanceModeSupported(.locked) { dev.whiteBalanceMode = .locked }
+            } else {
+                if dev.isExposureModeSupported(.continuousAutoExposure) { dev.exposureMode = .continuousAutoExposure }
+                if dev.isWhiteBalanceModeSupported(.continuousAutoWhiteBalance) { dev.whiteBalanceMode = .continuousAutoWhiteBalance }
+            }
+            dev.unlockForConfiguration()
+            exposureLocked = lock
+        } catch {
+            warning = "Couldn't change exposure lock."
+        }
     }
 
     private func centerDepth(_ frame: ARFrame) -> Float? {
