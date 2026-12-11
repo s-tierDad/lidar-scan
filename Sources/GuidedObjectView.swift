@@ -114,7 +114,7 @@ struct ObjectBuildView: View {
                 Text("Your source photos are still in Saved scans.")
                 Button("Try again") { self.error = nil; attempt += 1 }
             } else {
-                Text("Building object from photos").font(.headline)
+                Text("Photos saved · Building object model").font(.headline)
                 ProgressView(value: progress)
                 Text("Keep the app open.").font(.footnote)
             }
@@ -145,7 +145,8 @@ struct ObjectBuildView: View {
                 case .requestProgress(_, let fraction): progress = fraction
                 case .requestError(_, let reason): throw reason
                 case .requestComplete(_, .modelFile(let file)):
-                    let target = folder.appendingPathComponent("object.usdz")
+                    let original = folder.appendingPathComponent("object.usdz")
+                    let target = fm.fileExists(atPath: original.path) ? folder.appendingPathComponent("Object-" + UUID().uuidString.prefix(8) + ".usdz") : original
                     if fm.fileExists(atPath: target.path) {
                         _ = try fm.replaceItemAt(target, withItemAt: file)
                     } else { try fm.moveItem(at: file, to: target) }

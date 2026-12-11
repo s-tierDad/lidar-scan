@@ -2,6 +2,8 @@ import SwiftUI
 import UIKit
 import ImageIO
 
+private struct EditModel: Identifiable { let id: URL }
+
 private struct SavedScan: Identifiable {
     let id: URL
     let date: Date
@@ -28,8 +30,10 @@ private struct SavedScan: Identifiable {
                                                  kCGImageSourceThumbnailMaxPixelSize: 144]
                 if let img = CGImageSourceCreateThumbnailAtIndex(src, 0, options as CFDictionary) { thumb = UIImage(cgImage: img) }
             }
+            let models = files.filter { ["glb","ply","obj","usdz"].contains($0.pathExtension.lowercased()) }
+            guard !photos.isEmpty || !models.isEmpty else { return nil }
             return SavedScan(id: folder, date: info.creationDate ?? .distantPast, photos: photos.count,
-                             models: files.filter { ["glb","ply","obj","usdz"].contains($0.pathExtension.lowercased()) }
+                             models: models
                                 .sorted { $0.lastPathComponent < $1.lastPathComponent }, thumbnail: thumb,
                              hasManifest: files.contains { $0.lastPathComponent == "transforms.json" })
         }.sorted { $0.date > $1.date }
@@ -49,6 +53,7 @@ struct SavedScansView: View {
     @State private var scans: [SavedScan] = []
     @State private var loading = true
     @State private var error: String?
+    @State private var editing: EditModel?
     @State private var rebuilding: SavedScan?
     @State private var copying: SavedScan?
     @State private var packing: URL?
@@ -71,6 +76,7 @@ struct SavedScansView: View {
                                 Text("\(scan.photos) photos · \(scan.date.formatted(date: .abbreviated, time: .shortened))").font(.caption)
                             }
                         }
+                        Text(scan.models.isEmpty ? "Photos saved · No model file yet" : "\(scan.models.count) model files saved").font(.caption)
                         if !scan.hasManifest && scan.photos > 0 && !FileManager.default.fileExists(atPath: scan.id.appendingPathComponent("object-capture").path) { Text("Photo poses unavailable. Original files can still be copied.").font(.caption) }
                         #if !targetEnvironment(simulator)
                         if #available(iOS 17.0, *), ObjectBuildView.supported, scan.photos > 0 {
@@ -85,6 +91,9 @@ struct SavedScansView: View {
                                 .disabled(packing != nil)
                         }
                         ForEach(scan.models, id: \.self) { file in
+                            if file.pathExtension.lowercased() == "usdz" {
+                                Button("Trim " + file.lastPathComponent) { editing = EditModel(id: file) }.disabled(packing != nil)
+                            }
                             ShareLink(item: file) { Label(file.lastPathComponent, systemImage: "cube") }
                         }
                     }
@@ -100,6 +109,12 @@ struct SavedScansView: View {
                 if #available(iOS 17.0, *) { ObjectBuildView(folder: scan.id) }
                 #endif
             }
+            .fullScreenCover(item: $editing, onDismiss: {
+                Task {
+                    do { scans = try await Task.detached { try SavedScan.list() }.value; archives.removeAll() }
+                    catch { self.error = error.localizedDescription }
+                }
+            }) { item in ModelTrimView(file: item.id) }
             .sheet(item: $copying) { scan in FolderCopy(folder: scan.id) }
             .task {
                 do { scans = try await Task.detached(priority: .userInitiated) { try SavedScan.list() }.value }
