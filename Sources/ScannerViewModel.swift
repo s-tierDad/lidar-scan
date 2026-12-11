@@ -9,6 +9,7 @@ enum ScanPhase { case idle, scanning, processing, review }
 final class ScannerViewModel: ObservableObject {
 
     // MARK: published UI state
+    @Published var scanName = ""
     @Published var phase: ScanPhase = .idle
     @Published var quality: ScanQuality = .high
     @Published var photoFormat: PhotoFormat = .maxRes
@@ -36,6 +37,7 @@ final class ScannerViewModel: ObservableObject {
     @Published var exportedFiles: [URL] = []
     @Published var savedFolderName: String?
     @Published var datasetZip: URL?
+    @Published var datasetReady = false
     @Published var isZipping = false
     @Published var photoCountFinal = 0
 
@@ -64,8 +66,9 @@ final class ScannerViewModel: ObservableObject {
         previewMode = .photo
         wireframe = false
         datasetZip = nil
+        datasetReady = false
         do {
-            let folder = try ScanStore.makeScanFolder()
+            let folder = try ScanStore.makeScanFolder(label: scanName)
             sessionFolder = folder
             savedFolderName = nil
             recorder.reset(quality: quality, folder: folder)
@@ -89,8 +92,8 @@ final class ScannerViewModel: ObservableObject {
         phase = .scanning
     }
 
-    func stop() {
-        guard let arView = arView else { return }
+    func stop(interruption: String? = nil) {
+        guard phase == .scanning, let arView = arView else { return }
         // Grab the anchors BEFORE pausing so the last mesh state is kept.
         let anchors = (arView.session.currentFrame?.anchors ?? []).compactMap { $0 as? ARMeshAnchor }
         arView.session.pause()
@@ -102,32 +105,59 @@ final class ScannerViewModel: ObservableObject {
 
         DispatchQueue.global(qos: .userInitiated).async {
             var result = MeshExtractor.extract(from: anchors)
+            let frames = self.recorder.snapshot()
+            let folder = self.sessionFolder
+            var saveNotice = interruption
+            func note(_ text: String) {
+                saveNotice = [saveNotice, text].compactMap { $0 }.joined(separator: "\n")
+            }
+            var manifestSaved = false
+            if let folder {
+                do {
+                    try KeyframeRecorder.writeManifest(frames, to: folder)
+                    manifestSaved = !frames.isEmpty
+                } catch {
+                    note("Camera poses could not be saved: \(error.localizedDescription)")
+                }
+                if !result.isEmpty {
+                    do { try MeshExporter.writePLY(result, to: folder.appendingPathComponent("lidar_mesh.ply"), includeColors: true) }
+                    catch { note("Raw mesh could not be saved: \(error.localizedDescription)") }
+                }
+            }
+            if self.recorder.failedWrites > 0 {
+                note("\(self.recorder.failedWrites) camera frames could not be saved. Check free storage before your next scan.")
+            }
             if result.isEmpty {
+                if manifestSaved {
+                    note("No mesh was captured. \(frames.count) photos and their camera poses are available in Saved scans.")
+                } else {
+                    note("No mesh was captured. Move slowly and keep the subject in view.")
+                }
+                let message = saveNotice
                 DispatchQueue.main.async {
-                    self.message = "No surfaces were captured. Move slowly and keep 0.5–4 m from what you scan."
+                    self.message = message
                     self.phase = .idle
                 }
                 return
             }
-
-            let frames = self.recorder.snapshot()
-            let folder = self.sessionFolder
-
-            // Always save the raw dataset (photos + poses + LiDAR depth) and the raw LiDAR mesh.
-            if let folder = folder {
-                try? KeyframeRecorder.writeManifest(frames, to: folder)
-                try? MeshExporter.writePLY(result, to: folder.appendingPathComponent("lidar_mesh.ply"), includeColors: true)
+            let notice = saveNotice
+            let ready = manifestSaved
+            DispatchQueue.main.async {
+                self.photoCountFinal = frames.count
+                self.datasetReady = ready
+                self.message = notice
             }
-            DispatchQueue.main.async { self.photoCountFinal = frames.count }
 
             if !q.buildsOnPhone {
-                self.report(1.0, "Dataset saved")
+                self.report(1.0, notice ?? (ready ? "Dataset saved" : "Mesh saved"))
                 DispatchQueue.main.async {
                     self.mesh = result
                     self.triangles = result.triangleCount
                     self.vertices = result.vertexCount
                     self.previewMode = .surface
-                    self.message = "Pro capture saved (\(frames.count) photos). Tap “Share dataset for PC”, then build the textured model on your PC."
+                    if let notice = notice { self.message = notice }
+                    else if frames.isEmpty { self.message = "No camera photos captured. Export the LiDAR mesh or scan again." }
+                    else { self.message = "Pro capture saved (\(frames.count) photos). Tap “Share dataset for PC”, then build the textured model on your PC." }
                     self.phase = .review
                 }
                 return
@@ -153,7 +183,7 @@ final class ScannerViewModel: ObservableObject {
                 self.triangles = result.triangleCount
                 self.vertices = result.vertexCount
                 self.previewMode = result.hasPhotoColor ? .photo : .surface
-                if !result.hasPhotoColor {
+                if !result.hasPhotoColor && notice == nil {
                     self.message = "No usable photos were captured, so the model has surface colors only. Scan a bit slower next time."
                 }
                 self.phase = .review
@@ -169,6 +199,7 @@ final class ScannerViewModel: ObservableObject {
     }
 
     func newScan() {
+        scanName = ""
         mesh = nil
         exportedFiles = []
         savedFolderName = nil
@@ -210,14 +241,15 @@ final class ScannerViewModel: ObservableObject {
     }
 
     func sessionFailed(_ error: Error) {
-        message = "AR session error: \(error.localizedDescription)"
-        if phase == .scanning { phase = .idle }
+        let reason = "AR session error: \(error.localizedDescription)"
+        if phase == .scanning { stop(interruption: reason) }
+        else { message = reason }
         UIApplication.shared.isIdleTimerDisabled = false
     }
 
     // MARK: dataset for PC
     func prepareDatasetZip() {
-        guard let folder = sessionFolder, !isZipping else { return }
+        guard let folder = sessionFolder, !isZipping, !isExporting else { return }
         isZipping = true
         DispatchQueue.global(qos: .userInitiated).async {
             var url: URL?
@@ -233,12 +265,13 @@ final class ScannerViewModel: ObservableObject {
 
     // MARK: export
     func export() {
-        guard let mesh = mesh, !isExporting else { return }
+        guard let mesh = mesh, !isExporting, !isZipping else { return }
         guard exportGLB || exportPLY || exportOBJ || exportUSDZ else {
             message = "Pick at least one export format."
             return
         }
         isExporting = true
+        datasetZip = nil
         message = nil
         let wantGLB = exportGLB, wantPLY = exportPLY, wantOBJ = exportOBJ, wantUSDZ = exportUSDZ
         let colors = includeColors

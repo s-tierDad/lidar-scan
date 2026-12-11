@@ -25,6 +25,11 @@ struct ARScannerView: UIViewRepresentable {
         }
     }
 
+    static func dismantleUIView(_ view: ARView, coordinator: Coordinator) {
+        view.session.delegate = nil
+        view.session.pause()
+    }
+
     func makeCoordinator() -> Coordinator { Coordinator(vm: vm) }
 
     final class Coordinator: NSObject, ARSessionDelegate {

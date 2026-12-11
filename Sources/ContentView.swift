@@ -3,10 +3,19 @@ import SwiftUI
 struct ContentView: View {
     @StateObject private var vm = ScannerViewModel()
 
+    @State private var objectMode = true
+    private var canCaptureObjects: Bool {
+        #if !targetEnvironment(simulator)
+        if #available(iOS 17.0, *) { return GuidedObjectView.supported }
+        #endif
+        return false
+    }
+    @State private var showObject = false
+    @State private var showLibrary = false
+
     var body: some View {
         ZStack {
-            ARScannerView(vm: vm)
-                .ignoresSafeArea()
+            if !showObject && !showLibrary { ARScannerView(vm: vm).ignoresSafeArea() }
 
             if vm.phase == .review, let mesh = vm.mesh {
                 ScanPreviewView(mesh: mesh, mode: vm.previewMode, wireframe: vm.wireframe)
@@ -22,6 +31,12 @@ struct ContentView: View {
             .padding(.bottom, 12)
         }
         .background(Color.black)
+        .fullScreenCover(isPresented: $showObject) {
+            #if !targetEnvironment(simulator)
+            if #available(iOS 17.0, *) { GuidedObjectView(label: vm.scanName) }
+            #endif
+        }
+        .sheet(isPresented: $showLibrary) { SavedScansView() }
     }
 
     // MARK: top HUD
@@ -31,6 +46,9 @@ struct ContentView: View {
                 Text("LiDAR Scan")
                     .font(.headline)
                 Spacer()
+                if vm.phase == .idle || (vm.phase == .review && !vm.isExporting && !vm.isZipping) {
+                    Button { showLibrary = true } label: { Label("Saved scans", systemImage: "folder") }
+                }
                 if vm.phase == .scanning {
                     Toggle("Mesh", isOn: $vm.showOverlay)
                         .toggleStyle(.switch)
@@ -75,7 +93,7 @@ struct ContentView: View {
             VStack(spacing: 8) {
                 Text(vm.photos < 25
                      ? "Cover every surface. Move slowly, orbit objects, keep 0.5–3 m away."
-                     : "Good photo coverage. Keep going until nothing is left uncovered.")
+                     : "Revisit the far side and look behind objects. Overlap each pass.")
                     .font(.footnote)
                     .multilineTextAlignment(.center)
                     .padding(8)
@@ -97,7 +115,15 @@ struct ContentView: View {
 
     private var idlePanel: some View {
         VStack(spacing: 10) {
-            if !vm.lidarSupported {
+            if canCaptureObjects {
+                Picker("Scan subject", selection: $objectMode) {
+                    Text("Object").tag(true)
+                    Text("Space").tag(false)
+                }.pickerStyle(.segmented)
+            }
+            if canCaptureObjects && objectMode {
+                Text("Aim at one item, then confirm its 3D box.").font(.footnote)
+            } else if !vm.lidarSupported {
                 Text("LiDAR not available on this device.")
                     .font(.footnote).foregroundStyle(.secondary)
             } else {
@@ -117,8 +143,13 @@ struct ContentView: View {
                 Text(DeviceProfile.summary)
                     .font(.caption2).foregroundStyle(.tertiary)
             }
-            bigButton("Start Scan", systemImage: "viewfinder", tint: .green) { vm.start() }
-                .disabled(!vm.lidarSupported)
+            TextField("Scan name (optional)", text: $vm.scanName).textFieldStyle(.roundedBorder)
+            if canCaptureObjects && objectMode {
+                bigButton("Aim at object", systemImage: "scope", tint: .blue) { showObject = true }
+            } else {
+                bigButton("Scan entire space", systemImage: "viewfinder", tint: .green) { vm.start() }
+                    .disabled(!vm.lidarSupported)
+            }
         }
         .padding(12)
         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 18))
@@ -130,6 +161,7 @@ struct ContentView: View {
                 let s = m.size
                 HStack(spacing: 16) {
                     stat("Size W×H×D", String(format: "%.2f × %.2f × %.2f m", s.x, s.y, s.z))
+                    if m.hasPhotoColor { stat("Photo coverage", (Double(m.observedPhotoVertices) / Double(max(1, m.vertexCount))).formatted(.percent.precision(.fractionLength(0)))) }
                     stat("Surface", String(format: "%.1f m²", m.surfaceArea))
                     stat("Triangles", m.triangleCount.formatted())
                 }
@@ -149,6 +181,8 @@ struct ContentView: View {
                 chip("PLY", $vm.exportPLY)
                 chip("OBJ", $vm.exportOBJ)
                 chip("USDZ", $vm.exportUSDZ)
+            }
+            HStack {
                 Spacer()
                 Toggle("Colors", isOn: $vm.includeColors)
                     .toggleStyle(.switch)
@@ -159,7 +193,7 @@ struct ContentView: View {
             if vm.exportedFiles.isEmpty {
                 bigButton(vm.isExporting ? "Saving…" : "Save 3D Model",
                           systemImage: "square.and.arrow.down", tint: .blue) { vm.export() }
-                    .disabled(vm.isExporting)
+                    .disabled(vm.isExporting || vm.isZipping)
             } else {
                 VStack(spacing: 8) {
                     if let name = vm.savedFolderName {
@@ -178,7 +212,7 @@ struct ContentView: View {
                 }
             }
 
-            if vm.photoCountFinal > 0 {
+            if vm.datasetReady {
                 if let zip = vm.datasetZip {
                     ShareLink(item: zip) {
                         Label("Share dataset for PC (\(vm.photoCountFinal) photos)", systemImage: "externaldrive.badge.icloud")
@@ -200,11 +234,12 @@ struct ContentView: View {
                             .background(Color.purple.opacity(vm.isZipping ? 0.5 : 1), in: RoundedRectangle(cornerRadius: 12))
                             .foregroundStyle(.white)
                     }
-                    .disabled(vm.isZipping)
+                    .disabled(vm.isZipping || vm.isExporting)
                 }
             }
 
             Button("New scan") { vm.newScan() }
+                .disabled(vm.isExporting || vm.isZipping)
                 .font(.subheadline)
         }
         .padding(14)

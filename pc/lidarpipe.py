@@ -24,6 +24,7 @@ import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Optional
 
 import numpy as np
 
@@ -40,8 +41,8 @@ def log(msg):
 class View:
     idx: int
     image_path: Path
-    depth_path: Path
-    conf_path: Path
+    depth_path: Optional[Path]
+    conf_path: Optional[Path]
     W: int
     H: int
     fx: float
@@ -63,23 +64,27 @@ class View:
         return self.cam_to_world_gl[:3, 3]
 
 
-def load_dataset(root: Path):
+def load_dataset(root: Path, require_depth=True):
     meta = json.loads((root / "transforms.json").read_text())
-    if "depth_w" not in meta:
+    if require_depth and "depth_w" not in meta:
         sys.exit("This dataset has no LiDAR depth maps. Use `lidarpipe.py colmap` for a photo-only reconstruction.")
-    dw, dh = int(meta["depth_w"]), int(meta["depth_h"])
+    dw, dh = int(meta.get("depth_w", 0)), int(meta.get("depth_h", 0))
     views = []
     for i, fr in enumerate(meta["frames"]):
+        if require_depth and not fr.get("depth_file_path"):
+            continue
         views.append(View(
             idx=i,
             image_path=root / fr["file_path"],
-            depth_path=root / fr["depth_file_path"],
-            conf_path=root / fr.get("conf_file_path", ""),
+            depth_path=root / fr["depth_file_path"] if fr.get("depth_file_path") else None,
+            conf_path=root / fr["conf_file_path"] if fr.get("conf_file_path") else None,
             W=int(fr.get("w", meta["w"])), H=int(fr.get("h", meta["h"])),
             fx=float(fr.get("fl_x", meta["fl_x"])), fy=float(fr.get("fl_y", meta["fl_y"])),
             cx=float(fr.get("cx", meta["cx"])), cy=float(fr.get("cy", meta["cy"])),
             cam_to_world_gl=np.array(fr["transform_matrix"], dtype=np.float64),
         ))
+    if not views:
+        sys.exit("No usable frames for this operation.")
     return views, dw, dh
 
 
@@ -512,11 +517,18 @@ def cmd_run(a):
     import open3d as o3d
     root = Path(a.dataset)
     out = Path(a.out)
-    views, dw, dh = load_dataset(root)
-    if a.max_views and len(views) > a.max_views:
+    photos, dw, dh = load_dataset(root, require_depth=False)
+    depth_views = [view for view in photos if view.depth_path is not None]
+    if not depth_views or min(dw, dh) <= 0:
+        sys.exit("No usable LiDAR depth. Use the colmap command to export the photos and camera poses.")
+    def limited(views):
+        if a.max_views <= 0 or len(views) <= a.max_views:
+            return views
         keep = np.linspace(0, len(views) - 1, a.max_views).round().astype(int)
-        views = [views[i] for i in keep]
-    log(f"{len(views)} photos, depth {dw}x{dh}, image {views[0].W}x{views[0].H}")
+        return [views[i] for i in keep]
+    views = limited(depth_views)
+    photos = limited(photos)
+    log(f"{len(photos)} photos for texturing, {len(views)} depth maps for geometry ({dw}x{dh})")
 
     t0 = time.time()
     log("0/4 checking depth/photo registration…")
@@ -544,7 +556,7 @@ def cmd_run(a):
     log(f"  atlas: {len(V2):,} vertices")
 
     log("4/4 baking texture from photos…")
-    img, frac = bake_texture(mesh2, V2, F2, uvs, views, a.tex, a.topk, a.occ_width, a.power)
+    img, frac = bake_texture(mesh2, V2, F2, uvs, photos, a.tex, a.topk, a.occ_width, a.power)
 
     log("exporting…")
     export_textured(V2, F2, uvs, img, out)
@@ -561,7 +573,7 @@ def cmd_check(a):
 
 
 def cmd_colmap(a):
-    views, _, _ = load_dataset(Path(a.dataset))
+    views, _, _ = load_dataset(Path(a.dataset), require_depth=False)
     export_colmap(views, Path(a.out), Path(a.dataset))
 
 

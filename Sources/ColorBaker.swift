@@ -62,11 +62,28 @@ enum ColorBaker {
                     let cosT = simd_dot(nrm[i], toCam / dist)
                     if cosT < 0.2 { continue }          // facing away / grazing angle
 
+                    var reliability: Float = 0.5
                     if haveDepth {
                         let du = min(dW - 1, max(0, Int(u / W * Float(dW))))
                         let dv = min(dH - 1, max(0, Int(v / H * Float(dH))))
-                        let ds = depth[dv * dW + du]
-                        if ds > 0.05 && z > ds + 0.07 + 0.04 * z { continue }   // occluded
+                        let index = dv * dW + du
+                        let ds = depth[index]
+                        if ds.isFinite && ds > 0.05 {
+                            reliability = 1
+                            if kf.confidence.count == depth.count {
+                                switch kf.confidence[index] {
+                                case 0: reliability = 0.25
+                                case 1: reliability = 0.75
+                                default: break
+                                }
+                            }
+                        }
+                        if ds.isFinite && ds > 0.05 {
+                            let tolerance = 0.07 + 0.04 * z
+                            if z - ds > tolerance { continue }
+                            // A reliable depth return behind this vertex samples the background at silhouettes.
+                            if reliability >= 0.75 && ds - z > tolerance { continue }
+                        }
                     }
 
                     // weight: facing the camera, close, away from the image border
@@ -74,7 +91,7 @@ enum ColorBaker {
                     let edgeY = min(v, H - 1 - v) / (0.12 * H)
                     let edge = min(1, min(edgeX, edgeY))
                     var w = (cosT * cosT * cosT) / (dist * dist) * edge
-                    w = powf(w, weightPower)
+                    w = powf(w, weightPower) * reliability
                     if !(w > 0) { continue }
 
                     // bilinear sample (pixel centres)
@@ -116,6 +133,8 @@ enum ColorBaker {
             }
         }
 
+        mesh.observedPhotoVertices = has.reduce(0) { $0 + ($1 ? 1 : 0) }
+        guard mesh.observedPhotoVertices > 0 else { return }
         fillUncolored(colors: &colors, has: &has, indices: mesh.indices, passes: 4)
 
         mesh.colors = colors

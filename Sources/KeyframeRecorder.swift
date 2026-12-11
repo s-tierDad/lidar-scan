@@ -16,6 +16,7 @@ struct Keyframe {
     var width: Int
     var height: Int
     var depth: [Float]          // LiDAR scene depth (metres, z-depth), may be empty
+    var confidence: [UInt8]
     var depthW: Int
     var depthH: Int
 }
@@ -25,6 +26,8 @@ struct Keyframe {
 /// Call `consider(_:)` from the AR session delegate (main thread).
 final class KeyframeRecorder {
     private var frames: [Keyframe] = []
+    private var dropped = 0
+    var failedWrites: Int { lock.lock(); defer { lock.unlock() }; return dropped }
     private var pending = 0
     private var generation = 0
     private var nextIndex = 1
@@ -44,12 +47,13 @@ final class KeyframeRecorder {
 
     var count: Int {
         lock.lock(); defer { lock.unlock() }
-        return frames.count + pending
+        return frames.count
     }
 
     func reset(quality: ScanQuality, folder: URL) {
         lock.lock()
         frames.removeAll()
+        dropped = 0
         pending = 0
         nextIndex = 1
         generation += 1
@@ -157,7 +161,7 @@ final class KeyframeRecorder {
                           fx: K[0][0], fy: K[1][1], cx: K[2][0], cy: K[2][1],
                           width: Int(cam.imageResolution.width),
                           height: Int(cam.imageResolution.height),
-                          depth: depth, depthW: dw, depthH: dh)
+                          depth: depth, confidence: conf, depthW: dw, depthH: dh)
 
         lastKeyPos = pos; lastKeyFwd = fwd; lastKeyTime = frame.timestamp
 
@@ -172,21 +176,24 @@ final class KeyframeRecorder {
                 CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String): jpegQ
             ]
             var ok = false
-            if let data = self.ciContext.jpegRepresentation(of: ci, colorSpace: cs, options: opts) {
-                do {
-                    try data.write(to: kf.imageURL, options: .atomic)
-                    ok = true
-                } catch { ok = false }
-            }
-            if ok && !depth.isEmpty {
-                depth.withUnsafeBufferPointer { try? Data(buffer: $0).write(to: depthURL, options: .atomic) }
-                if !conf.isEmpty { try? Data(conf).write(to: confURL, options: .atomic) }
+            do {
+                guard let data = self.ciContext.jpegRepresentation(of: ci, colorSpace: cs, options: opts) else {
+                    throw CocoaError(.fileWriteUnknown)
+                }
+                if !kf.depth.isEmpty {
+                    try kf.depth.withUnsafeBufferPointer { try Data(buffer: $0).write(to: depthURL, options: .atomic) }
+                    if !kf.confidence.isEmpty { try Data(kf.confidence).write(to: confURL, options: .atomic) }
+                }
+                try data.write(to: kf.imageURL, options: .atomic)
+                ok = true
+            } catch {
+                for url in [kf.imageURL, depthURL, confURL] { try? FileManager.default.removeItem(at: url) }
             }
 
             self.lock.lock()
             if gen == self.generation {
                 self.pending -= 1
-                if ok { self.frames.append(kf) }
+                if ok { self.frames.append(kf) } else { self.dropped += 1 }
             }
             self.lock.unlock()
         }
@@ -198,7 +205,7 @@ final class KeyframeRecorder {
         func rows(_ m: simd_float4x4) -> [[Double]] {
             (0..<4).map { r in (0..<4).map { c in Double(m[c][r]) } }
         }
-        let hasDepth = !first.depth.isEmpty
+        let firstDepth = frames.first { !$0.depth.isEmpty }
         var list: [[String: Any]] = []
         for f in frames {
             var d: [String: Any] = [
@@ -210,7 +217,7 @@ final class KeyframeRecorder {
             ]
             if !f.depth.isEmpty {
                 d["depth_file_path"] = "depth/\(f.name).bin"
-                d["conf_file_path"] = "conf/\(f.name).bin"
+                if !f.confidence.isEmpty { d["conf_file_path"] = "conf/\(f.name).bin" }
             }
             list.append(d)
         }
@@ -223,9 +230,9 @@ final class KeyframeRecorder {
             "coordinate_system": "ARKit world (Y up, metres). transform_matrix = camera->world, OpenGL camera: x right, y up, -z forward",
             "frames": list
         ]
-        if hasDepth {
-            root["depth_w"] = first.depthW
-            root["depth_h"] = first.depthH
+        if let firstDepth = firstDepth {
+            root["depth_w"] = firstDepth.depthW
+            root["depth_h"] = firstDepth.depthH
             root["depth_unit"] = "metres_z"
         }
         let data = try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted])
