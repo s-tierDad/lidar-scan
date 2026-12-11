@@ -19,7 +19,7 @@ struct GuidedObjectView: View {
         if cues.contains(.objectTooFar) { return "Move closer to the selected object." }
         if cues.contains(.movingTooFast) { return "Slow down so the camera can capture sharp photos." }
         if cues.contains(.environmentLowLight) { return "Low light. Add soft light from the side to reduce glare." }
-        if cues.contains(.objectNotDetected) { return "Automatic detection missed. Adjust the box by hand or aim again." }
+        if #available(iOS 17.4, *), cues.contains(.objectNotDetected) { return "Automatic detection missed. Adjust the box by hand or aim again." }
         return nil
     }
     @State private var confirmStop = false
