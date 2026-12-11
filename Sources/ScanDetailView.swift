@@ -16,6 +16,7 @@ struct ScanDetailView: View {
     @State private var thumbs: [UIImage] = []
     @State private var confirmDelete = false
     @State private var hasModel = false
+    @State private var showSend = false
 
     var body: some View {
         ScrollView {
@@ -31,25 +32,28 @@ struct ScanDetailView: View {
                 .clipShape(RoundedRectangle(cornerRadius: 10))
 
                 // 1. Best quality: PC
-                VStack(alignment: .leading, spacing: 8) {
+                VStack(alignment: .leading, spacing: 10) {
                     Label("Best quality — build on your PC", systemImage: "desktopcomputer").font(.headline)
-                    Text("Send the zip to your PC (AirDrop, iCloud Drive, Google Drive or cable). Unzip it and drag the folder onto **Build_Model.bat**. RealityScan on your RTX card builds a full-detail textured model.")
+                    Button { showSend = true } label: {
+                        Label("Send to PC", systemImage: "paperplane.fill")
+                            .font(.headline)
+                            .frame(maxWidth: .infinity).padding(.vertical, 14)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    Text("Sends over Wi-Fi to the PC running **Start_Receiver.bat**, which builds the textured model in RealityScan automatically.")
                         .font(.footnote).foregroundStyle(.secondary)
                     if let z = zipURL {
                         ShareLink(item: z) {
-                            Label("Send \(z.lastPathComponent)", systemImage: "square.and.arrow.up")
-                                .frame(maxWidth: .infinity).padding(.vertical, 12)
+                            Label("Other ways (AirDrop, Drive, Files)…", systemImage: "square.and.arrow.up")
+                                .font(.subheadline)
                         }
-                        .buttonStyle(.borderedProminent)
                     } else {
                         Button { makeZip() } label: {
                             HStack {
-                                if zipping { ProgressView().tint(.white) }
-                                Text(zipping ? "Packing photos…" : "Prepare for PC")
-                            }
-                            .frame(maxWidth: .infinity).padding(.vertical, 12)
+                                if zipping { ProgressView() }
+                                Text(zipping ? "Packing photos…" : "Other ways (AirDrop, Drive, Files)…")
+                            }.font(.subheadline)
                         }
-                        .buttonStyle(.borderedProminent)
                         .disabled(zipping)
                     }
                 }
@@ -98,6 +102,7 @@ struct ScanDetailView: View {
         .navigationTitle(scan.info?.mode.title ?? "Scan")
         .navigationBarTitleDisplayMode(.inline)
         .quickLookPreview($previewURL)
+        .sheet(isPresented: $showSend) { SendToPCSheet(scan: scan) }
         .confirmationDialog("Delete this scan and its photos?", isPresented: $confirmDelete, titleVisibility: .visible) {
             Button("Delete", role: .destructive) { ScanLibrary.delete(scan); onChange(); dismiss() }
         }

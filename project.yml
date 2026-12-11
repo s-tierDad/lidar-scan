@@ -23,11 +23,17 @@ targets:
       path: Sources/Info.plist
       properties:
         CFBundleDisplayName: LiDAR Scan
-        CFBundleShortVersionString: "2.1.0"
-        CFBundleVersion: "21"
+        CFBundleShortVersionString: "2.2.0"
+        CFBundleVersion: "22"
         CFBundleName: LidarScan
         UILaunchScreen: {}
         NSCameraUsageDescription: The camera and LiDAR scanner are used to capture a 3D scan of your surroundings.
+        NSLocalNetworkUsageDescription: Finds your PC on this Wi-Fi so scans can be sent to it with one tap.
+        NSBonjourServices:
+          - _lidarscan._tcp
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+          NSAllowsArbitraryLoads: true
         UIFileSharingEnabled: true
         LSSupportsOpeningDocumentsInPlace: true
         UIRequiredDeviceCapabilities:

@@ -25,6 +25,16 @@ After a scan:
 Each scan folder holds `images/*.jpg` (stills with EXIF focal length), `depth/` and `conf/` (LiDAR depth for each photo),
 `transforms.json` (ARKit pose and intrinsics for each photo) and `info.json`.
 
+## Send to PC (one tap)
+1. On the PC, double-click `pc/Start_Receiver.bat` and leave the window open. The first run installs Python if it's missing
+   and sets itself up. If Windows Firewall asks, allow it on **Private networks**.
+2. On the phone, open a scan and tap **Send to PC**. It finds the PC by itself. The first time, type the 6-digit PIN shown in
+   the receiver window.
+3. The scan lands in `Documents\LiDAR Scans\` and RealityScan starts building it (switch this off in the send screen if you
+   don't want that).
+The phone and PC must be on the same Wi-Fi. On site, connect the PC to the phone's hotspot. If discovery is blocked, type the
+Address the receiver shows.
+
 ## On the PC
 1. Install **RealityScan** (free under $1M revenue): Epic Games Launcher → Unreal Engine → RealityScan. It needs an NVIDIA GPU.
 2. Drag the scan **zip or folder** onto `pc/Build_Model.bat`.

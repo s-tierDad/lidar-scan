@@ -1,0 +1,258 @@
+#!/usr/bin/env python3
+"""LiDAR Scan PC receiver.
+
+Run it (Start_Receiver.bat) and leave the window open. The iPhone app finds this PC on the
+same Wi-Fi (or phone hotspot) automatically and uploads scans with one tap. Each scan is
+unzipped into Documents\\LiDAR Scans and, if asked, Build_Model.bat starts RealityScan on it.
+
+Security: uploads need the 6-digit PIN shown in this window (typed once on the phone).
+Only standard library + optional `zeroconf` (for automatic discovery).
+"""
+from __future__ import annotations
+
+import json
+import os
+import random
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import threading
+import time
+import zipfile
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, unquote, urlparse
+
+PORT = int(os.environ.get("LIDARSCAN_PORT", "8765"))
+HERE = Path(__file__).resolve().parent
+CONFIG = HERE / "receiver_config.json"
+SERVICE = "_lidarscan._tcp.local."
+
+
+def default_root() -> Path:
+    home = Path(os.environ.get("USERPROFILE") or Path.home())
+    docs = home / "Documents"
+    return (docs if docs.exists() else home) / "LiDAR Scans"
+
+
+def load_config() -> dict:
+    cfg = {}
+    if CONFIG.exists():
+        try:
+            cfg = json.loads(CONFIG.read_text())
+        except Exception:
+            cfg = {}
+    if not re.fullmatch(r"\d{6}", str(cfg.get("pin", ""))):
+        cfg["pin"] = f"{random.SystemRandom().randrange(0, 10**6):06d}"
+    cfg.setdefault("root", str(default_root()))
+    CONFIG.write_text(json.dumps(cfg, indent=2))
+    return cfg
+
+
+def lan_ip() -> str:
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        s.connect(("10.255.255.255", 1))  # no packet is sent; just picks the outgoing interface
+        return s.getsockname()[0]
+    except Exception:
+        return "127.0.0.1"
+    finally:
+        s.close()
+
+
+def safe_name(name: str) -> str:
+    name = Path(unquote(name)).name
+    name = re.sub(r"[^A-Za-z0-9._ -]", "_", name).strip(" .")
+    if not name.lower().endswith(".zip"):
+        name += ".zip"
+    return name or f"Scan_{int(time.time())}.zip"
+
+
+def safe_extract(zip_path: Path, dest: Path) -> Path:
+    """Unzips without letting entries escape `dest`. Returns the folder holding images/."""
+    dest.mkdir(parents=True, exist_ok=True)
+    base = dest.resolve()
+    with zipfile.ZipFile(zip_path) as z:
+        for m in z.infolist():
+            target = (dest / m.filename).resolve()
+            if target != base and base not in target.parents:
+                raise ValueError(f"unsafe path in zip: {m.filename}")
+        z.extractall(dest)
+    if (dest / "images").is_dir():
+        return dest
+    # The phone zips the scan folder itself, so flatten that single extra level.
+    kids = [c for c in dest.iterdir() if not c.name.startswith(("_", "."))]
+    if len(kids) == 1 and kids[0].is_dir() and (kids[0] / "images").is_dir():
+        inner = kids[0]
+        for item in list(inner.iterdir()):
+            shutil.move(str(item), str(dest / item.name))
+        inner.rmdir()
+        return dest
+    for child in dest.iterdir():
+        if (child / "images").is_dir():
+            return child
+    return dest
+
+
+class State:
+    cfg: dict = {}
+    name: str = socket.gethostname()
+    builds: list[str] = []
+
+
+def start_build(folder: Path) -> None:
+    bat = HERE / "Build_Model.bat"
+    if os.name == "nt" and bat.exists():
+        # new console window so the RealityScan progress text is visible
+        subprocess.Popen(["cmd", "/c", "start", "LiDAR Scan build", str(bat), str(folder)],
+                         cwd=str(HERE))
+        print(f"   -> started RealityScan build for {folder.name}")
+    else:
+        print(f"   -> (auto-build is Windows only) would run Build_Model.bat {folder}")
+    State.builds.append(str(folder))
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "LidarScanReceiver/1.0"
+
+    def log_message(self, fmt, *args):  # keep the window readable
+        pass
+
+    def _json(self, code: int, obj: dict) -> None:
+        body = json.dumps(obj).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _pin_ok(self) -> bool:
+        return self.headers.get("X-Pin", "") == State.cfg["pin"]
+
+    def do_GET(self):
+        path = urlparse(self.path).path
+        if path == "/ping":
+            self._json(200, {"ok": True, "name": State.name, "pin_ok": self._pin_ok(), "version": 1})
+        else:
+            self._json(404, {"ok": False, "error": "not found"})
+
+    def do_POST(self):
+        url = urlparse(self.path)
+        if url.path != "/upload":
+            return self._json(404, {"ok": False, "error": "not found"})
+        if not self._pin_ok():
+            return self._json(403, {"ok": False, "error": "wrong PIN"})
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            length = 0
+        if length <= 0:
+            return self._json(411, {"ok": False, "error": "missing Content-Length"})
+        q = parse_qs(url.query)
+        name = safe_name(q.get("name", [f"Scan_{int(time.time())}.zip"])[0])
+        auto = self.headers.get("X-Auto-Build", "0") == "1"
+        root = Path(State.cfg["root"])
+        incoming = root / "_incoming"
+        incoming.mkdir(parents=True, exist_ok=True)
+        tmp = incoming / (name + ".part")
+
+        print(f"\n<- receiving {name} ({length / 1e6:.0f} MB) from {self.client_address[0]}")
+        remaining, done, last = length, 0, time.time()
+        try:
+            with open(tmp, "wb") as f:
+                while remaining > 0:
+                    chunk = self.rfile.read(min(1 << 20, remaining))
+                    if not chunk:
+                        raise ConnectionError("upload interrupted")
+                    f.write(chunk)
+                    remaining -= len(chunk)
+                    done += len(chunk)
+                    if time.time() - last > 1:
+                        print(f"   {done * 100 // length:3d}%", end="\r", flush=True)
+                        last = time.time()
+        except Exception as e:
+            tmp.unlink(missing_ok=True)
+            print(f"   failed: {e}")
+            return self._json(400, {"ok": False, "error": str(e)})
+
+        zip_path = root / name
+        if zip_path.exists():
+            zip_path = root / f"{zip_path.stem}_{int(time.time())}.zip"
+        shutil.move(str(tmp), zip_path)
+        try:
+            folder = safe_extract(zip_path, root / zip_path.stem)
+        except Exception as e:
+            print(f"   saved {zip_path.name}, but unzip failed: {e}")
+            return self._json(422, {"ok": False, "error": f"unzip failed: {e}", "saved": str(zip_path)})
+        photos = len(list((folder / "images").glob("*.jpg"))) if (folder / "images").is_dir() else 0
+        print(f"   saved -> {folder}  ({photos} photos)")
+        if auto and photos:
+            start_build(folder)
+        self._json(200, {"ok": True, "folder": str(folder), "photos": photos, "building": bool(auto and photos),
+                         "pc": State.name})
+
+
+def advertise(ip: str):
+    """Announce this PC on the network so the phone finds it without typing anything."""
+    try:
+        from zeroconf import ServiceInfo, Zeroconf
+    except ImportError:
+        print("   (zeroconf not installed: the phone can still connect with the address below)")
+        return None
+    info = ServiceInfo(
+        SERVICE,
+        f"{State.name}.{SERVICE}",
+        addresses=[socket.inet_aton(ip)],
+        port=PORT,
+        properties={"url": f"http://{ip}:{PORT}", "name": State.name},
+        server=f"{State.name.lower()}.local.",
+    )
+    zc = Zeroconf()
+    try:
+        zc.register_service(info, allow_name_change=True)
+    except Exception as e:
+        print(f"   (couldn't announce on the network: {e})")
+        zc.close()
+        return None
+    return zc, info
+
+
+def main() -> int:
+    State.cfg = load_config()
+    root = Path(State.cfg["root"])
+    root.mkdir(parents=True, exist_ok=True)
+    ip = lan_ip()
+    try:
+        httpd = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
+    except OSError as e:
+        print(f"Port {PORT} is busy ({e}). Is the receiver already running?")
+        return 1
+    zc = advertise(ip)
+    bar = "=" * 58
+    print(bar)
+    print("  LiDAR Scan receiver is running - leave this window open")
+    print(bar)
+    print(f"  PC name : {State.name}")
+    print(f"  Address : {ip}:{PORT}")
+    print(f"  PIN     : {State.cfg['pin']}     (type it once on the phone)")
+    print(f"  Saves to: {root}")
+    print(bar)
+    print("  On the iPhone: open a scan -> Send to PC.")
+    print("  Phone and PC must be on the same Wi-Fi (or PC on the phone's hotspot).")
+    print("  If Windows Firewall asks, tick 'Private networks' and click Allow.\n")
+    try:
+        httpd.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        if zc:
+            z, info = zc
+            z.unregister_service(info)
+            z.close()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

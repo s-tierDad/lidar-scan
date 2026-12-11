@@ -5,3 +5,7 @@ Sources/Info.plist
 Payload/
 *.ipa
 .DS_Store
+pc/receiver_config.json
+pc/.venv-receiver/
+pc/.venv/
+__pycache__/
