@@ -70,6 +70,10 @@ final class ScanRoundTripTests: XCTestCase {
         ColorBaker.bake(&hidden, keyframes: [view]) { _,_ in }
         XCTAssertFalse(hidden.hasPhotoColor)
         XCTAssertEqual(hidden.colors, mesh.classColors)
+        var silhouette = mesh
+        view.depth = Array(repeating: 2, count: 4)
+        ColorBaker.bake(&silhouette, keyframes: [view]) { _,_ in }
+        XCTAssertFalse(silhouette.hasPhotoColor)
         view.depth = Array(repeating: 1, count: 4)
         ColorBaker.bake(&mesh, keyframes: [view]) { _,_ in }
         XCTAssertEqual(mesh.observedPhotoVertices, 3)

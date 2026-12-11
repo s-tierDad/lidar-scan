@@ -78,7 +78,12 @@ enum ColorBaker {
                                 }
                             }
                         }
-                        if ds > 0.05 && z > ds + 0.07 + 0.04 * z { continue }   // occluded
+                        if ds.isFinite && ds > 0.05 {
+                            let tolerance = 0.07 + 0.04 * z
+                            if z - ds > tolerance { continue }
+                            // A reliable depth return behind this vertex samples the background at silhouettes.
+                            if reliability >= 0.75 && ds - z > tolerance { continue }
+                        }
                     }
 
                     // weight: facing the camera, close, away from the image border
