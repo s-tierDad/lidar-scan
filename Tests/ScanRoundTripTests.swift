@@ -1,9 +1,29 @@
 import XCTest
+import SceneKit
 import UIKit
 import simd
 @testable import LidarScan
 
 final class ScanRoundTripTests: XCTestCase {
+    func testTrimmedUSDZPreservesTriangleAndUVs() throws {
+        let scene = SCNScene()
+        let triangle = SCNGeometry(sources: [
+            SCNGeometrySource(vertices: [SCNVector3(0,0,0), SCNVector3(1,0,0), SCNVector3(0,1,0)]),
+            SCNGeometrySource(textureCoordinates: [.zero, CGPoint(x: 1,y: 0), CGPoint(x: 0,y: 1)])
+        ], elements: [SCNGeometryElement(indices: [UInt32(0),1,2], primitiveType: .triangles)])
+        triangle.firstMaterial = SCNMaterial()
+        scene.rootNode.addChildNode(SCNNode(geometry: triangle))
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".usdz")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try writeTrimmedModel(scene, to: file)
+        let model = try SCNScene(url: file)
+        var foundUV = false
+        model.rootNode.enumerateChildNodes { node, _ in
+            if let source = node.geometry?.sources(for: .texcoord).first { foundUV = source.vectorCount >= 3 }
+        }
+        XCTAssertTrue(foundUV)
+    }
+
     func testPhotoDepthCaptureExportsAndArchiveReplacement() throws {
         let folder = try ScanStore.makeScanFolder(label: "Fixture / south bay")
         let zip = folder.deletingLastPathComponent().appendingPathComponent(folder.lastPathComponent + ".zip")

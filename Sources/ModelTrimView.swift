@@ -1,5 +1,7 @@
 import SwiftUI
 import SceneKit
+import ModelIO
+import SceneKit.ModelIO
 
 struct ModelTrimView: View {
     let file: URL
@@ -115,13 +117,7 @@ struct ModelTrimView: View {
         guard let scene = view.scene else { return }
         let url = file.deletingLastPathComponent().appendingPathComponent("Trim-" + UUID().uuidString.prefix(8) + ".usdz")
         do {
-            guard scene.write(to: url, options: nil, delegate: nil, progressHandler: nil) else { throw CocoaError(.fileWriteUnknown) }
-            let reopened = try SCNScene(url: url)
-            var hasFaces = false
-            reopened.rootNode.enumerateChildNodes { node, _ in
-                if node.geometry?.elements.contains(where: { $0.primitiveCount > 0 }) == true { hasFaces = true }
-            }
-            guard hasFaces else { throw CocoaError(.fileReadCorruptFile) }
+            try writeTrimmedModel(scene, to: url)
             saved = url
             message = "Edited copy saved. Original model and photos retained."
         } catch { try? FileManager.default.removeItem(at: url); message = error.localizedDescription }
@@ -132,4 +128,21 @@ private struct TrimViewport: UIViewRepresentable {
     let view: SCNView
     func makeUIView(context: Context) -> SCNView { view }
     func updateUIView(_ uiView: SCNView, context: Context) {}
+}
+
+func writeTrimmedModel(_ scene: SCNScene, to url: URL) throws {
+    func faces(_ root: SCNNode) -> Int {
+        var sum = 0
+        root.enumerateChildNodes { node, _ in
+            for element in node.geometry?.elements ?? [] where element.primitiveType == .triangles {
+                sum += element.primitiveCount
+            }
+        }
+        return sum
+    }
+    let inputFaces = faces(scene.rootNode)
+    guard inputFaces > 0 else { throw CocoaError(.fileWriteInvalidFileName) }
+    try MDLAsset(scnScene: scene).export(to: url)
+    let reopened = try SCNScene(url: url)
+    guard faces(reopened.rootNode) == inputFaces else { throw CocoaError(.fileReadCorruptFile) }
 }
