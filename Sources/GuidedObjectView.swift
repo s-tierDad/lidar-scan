@@ -39,7 +39,7 @@ struct GuidedObjectView: View {
                     }
                 if let feedback {
                     Label(feedback, systemImage: "exclamationmark.triangle").font(.callout)
-                        .accessibilityLiveRegion(.polite)
+                        .accessibilityElement(children: .combine)
                 }
                 if let error { Text(error).foregroundStyle(.red) }
                 switch session.state {
