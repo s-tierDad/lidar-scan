@@ -68,6 +68,11 @@ final class ScanRoundTripTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: archive).prefix(2), Data("PK".utf8))
         try Data("additional file".utf8).write(to: folder.appendingPathComponent("note.txt"))
         XCTAssertEqual(try ScanStore.zipFolder(folder), archive)
-        XCTAssertTrue(FileManager.default.fileExists(atPath: archive.path))
+        let updatedArchive = try Data(contentsOf: archive)
+        for name in ["note.txt", "transforms.json", "frame_00000.jpg", "frame_00001.bin", "scan.obj"] {
+            XCTAssertNotNil(updatedArchive.range(of: Data(name.utf8)), "Missing archive entry " + name)
+        }
+        try MeshExporter.writeOBJ(mesh, to: obj, includeColors: false)
+        XCTAssertTrue(try String(contentsOf: obj).contains("f 1//1 2//2 3//3"))
     }
 }

@@ -25,14 +25,17 @@ enum MeshExporter {
     // MARK: OBJ (text, streamed to disk). Vertex colours appended as `v x y z r g b` (Blender, MeshLab read these).
     static func writeOBJ(_ m: ScanMesh, to url: URL, includeColors: Bool) throws {
         guard !m.isEmpty else { throw ExportError.emptyMesh }
-        FileManager.default.createFile(atPath: url.path, contents: nil)
-        let handle = try FileHandle(forWritingTo: url)
-        defer { try? handle.close() }
-
+        let fm = FileManager.default
+        let staging = url.deletingLastPathComponent().appendingPathComponent("." + UUID().uuidString + ".obj")
+        guard fm.createFile(atPath: staging.path, contents: nil) else { throw CocoaError(.fileWriteUnknown) }
+        defer { try? fm.removeItem(at: staging) }
+        let handle = try FileHandle(forWritingTo: staging)
+        var closed = false
+        defer { if !closed { try? handle.close() } }
         var chunk = ""
         chunk.reserveCapacity(1 << 20)
-        func flush() {
-            if let d = chunk.data(using: .utf8) { handle.write(d) }
+        func flush() throws {
+            try handle.write(contentsOf: Data(chunk.utf8))
             chunk.removeAll(keepingCapacity: true)
         }
 
@@ -45,20 +48,24 @@ enum MeshExporter {
             } else {
                 chunk += "v \(p.x) \(p.y) \(p.z)\n"
             }
-            if chunk.utf8.count > 900_000 { flush() }
+            if chunk.utf8.count > 900_000 { try flush() }
         }
         for n in m.normals {
             chunk += "vn \(n.x) \(n.y) \(n.z)\n"
-            if chunk.utf8.count > 900_000 { flush() }
+            if chunk.utf8.count > 900_000 { try flush() }
         }
         var i = 0
         while i + 2 < m.indices.count {
             let a = m.indices[i] + 1, b = m.indices[i + 1] + 1, c = m.indices[i + 2] + 1
             chunk += "f \(a)//\(a) \(b)//\(b) \(c)//\(c)\n"
-            if chunk.utf8.count > 900_000 { flush() }
+            if chunk.utf8.count > 900_000 { try flush() }
             i += 3
         }
-        flush()
+        try flush()
+        try handle.close()
+        closed = true
+        if fm.fileExists(atPath: url.path) { _ = try fm.replaceItemAt(url, withItemAt: staging) }
+        else { try fm.moveItem(at: staging, to: url) }
     }
 
     // MARK: PLY (binary little-endian) — compact, keeps colours + normals.
