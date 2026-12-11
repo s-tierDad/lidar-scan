@@ -11,6 +11,17 @@ struct GuidedObjectView: View {
     @State private var session = ObjectCaptureSession()
     @State private var folder: URL?
     @State private var error: String?
+    @State private var aimHint: String?
+    private var feedback: String? {
+        let cues = session.feedback
+        if cues.contains(.environmentTooDark) { return "Too dark to capture. Add a light before continuing." }
+        if cues.contains(.objectTooClose) { return "Step back until the whole object fits in the box." }
+        if cues.contains(.objectTooFar) { return "Move closer to the selected object." }
+        if cues.contains(.movingTooFast) { return "Slow down so the camera can capture sharp photos." }
+        if cues.contains(.environmentLowLight) { return "Low light. Add soft light from the side to reduce glare." }
+        if cues.contains(.objectNotDetected) { return "Automatic detection missed. Adjust the box by hand or aim again." }
+        return nil
+    }
     @State private var confirmStop = false
 
     var body: some View {
@@ -19,15 +30,32 @@ struct GuidedObjectView: View {
         } else {
             VStack {
                 ObjectCaptureView(session: session)
+                    .overlay {
+                        if case .ready = session.state {
+                            Image(systemName: "scope").font(.system(size: 48, weight: .medium))
+                                .foregroundStyle(.white).shadow(color: .black, radius: 2)
+                                .allowsHitTesting(false).accessibilityHidden(true)
+                        }
+                    }
+                if let feedback {
+                    Label(feedback, systemImage: "exclamationmark.triangle").font(.callout)
+                        .accessibilityLiveRegion(.polite)
+                }
                 if let error { Text(error).foregroundStyle(.red) }
                 switch session.state {
                 case .ready:
-                    Button("Aim at the object and find its outline") { _ = session.startDetecting() }
+                    Text(aimHint ?? "Point the crosshair at the middle of the object. Include some of the surface underneath.")
+                    Button("Find object at crosshair") {
+                        aimHint = session.startDetecting() ? nil : "Surface not found. Aim slightly downward so the camera can see the object and its base, then try again."
+                    }
                 case .detecting:
                     Text("Adjust the box around the whole object. Keep the tabletop outside as far as possible.")
-                    Button("Capture this object") { session.startCapturing() }
+                    HStack {
+                        Button("Aim again") { session.resetDetection(); aimHint = nil }
+                        Button("Lock box and scan") { session.startCapturing() }
+                    }
                 case .capturing:
-                    Text("\(session.numberOfShotsTaken) photos · Move around the object and keep it still.")
+                    Text("\(session.numberOfShotsTaken) photos · Subject box locked. Walk around the object and keep it still.")
                     if session.userCompletedScanPass {
                         Button("Add a pass from another height") { session.beginNewScanPass() }
                     }
@@ -56,7 +84,7 @@ struct GuidedObjectView: View {
                     try FileManager.default.createDirectory(at: images, withIntermediateDirectories: true)
                     try Data().write(to: root.appendingPathComponent("object-capture"))
                     folder = root
-                    session.start(imagesDirectory: images)
+                    session.start(imagesDirectory: images, configuration: ObjectCaptureSession.Configuration())
                 } catch { self.error = error.localizedDescription }
             }
         }

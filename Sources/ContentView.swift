@@ -3,6 +3,13 @@ import SwiftUI
 struct ContentView: View {
     @StateObject private var vm = ScannerViewModel()
 
+    @State private var objectMode = true
+    private var canCaptureObjects: Bool {
+        #if !targetEnvironment(simulator)
+        if #available(iOS 17.0, *) { return GuidedObjectView.supported }
+        #endif
+        return false
+    }
     @State private var showObject = false
     @State private var showLibrary = false
 
@@ -108,7 +115,15 @@ struct ContentView: View {
 
     private var idlePanel: some View {
         VStack(spacing: 10) {
-            if !vm.lidarSupported {
+            if canCaptureObjects {
+                Picker("Scan subject", selection: $objectMode) {
+                    Text("Object").tag(true)
+                    Text("Space").tag(false)
+                }.pickerStyle(.segmented)
+            }
+            if canCaptureObjects && objectMode {
+                Text("Aim at one item, then confirm its 3D box.").font(.footnote)
+            } else if !vm.lidarSupported {
                 Text("LiDAR not available on this device.")
                     .font(.footnote).foregroundStyle(.secondary)
             } else {
@@ -129,13 +144,12 @@ struct ContentView: View {
                     .font(.caption2).foregroundStyle(.tertiary)
             }
             TextField("Scan name (optional)", text: $vm.scanName).textFieldStyle(.roundedBorder)
-            #if !targetEnvironment(simulator)
-            if #available(iOS 17.0, *), GuidedObjectView.supported {
-                bigButton("Scan an object", systemImage: "cube.viewfinder", tint: .blue) { showObject = true }
+            if canCaptureObjects && objectMode {
+                bigButton("Aim at object", systemImage: "scope", tint: .blue) { showObject = true }
+            } else {
+                bigButton("Scan entire space", systemImage: "viewfinder", tint: .green) { vm.start() }
+                    .disabled(!vm.lidarSupported)
             }
-            #endif
-            bigButton("Scan a space", systemImage: "viewfinder", tint: .green) { vm.start() }
-                .disabled(!vm.lidarSupported)
         }
         .padding(12)
         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 18))
