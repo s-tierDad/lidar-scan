@@ -75,6 +75,13 @@ jobs:
           cp -R "$APP" Payload/
           zip -qr LidarScan-unsigned.ipa Payload
 
+      - name: Build and package the iPad editor
+        run: |
+          xcodebuild -project LidarScan.xcodeproj -scheme LidarPadEditor -configuration Release -destination 'generic/platform=iOS' -derivedDataPath pad-build CODE_SIGNING_ALLOWED=NO build
+          mkdir -p pad-package/Payload
+          cp -R pad-build/Build/Products/Release-iphoneos/LidarPadEditor.app pad-package/Payload/
+          (cd pad-package && zip -qr ../LidarPadEditor-unsigned.ipa Payload)
+
       # Releases don't count against the account's Actions artifact storage quota,
       # so the IPA always lands somewhere downloadable.
       - name: Publish IPA as a GitHub Release
@@ -83,7 +90,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="build-${{ github.run_number }}"
-          gh release create "$TAG" LidarScan-unsigned.ipa \
+          gh release create "$TAG" LidarScan-unsigned.ipa LidarPadEditor-unsigned.ipa \
             --target "${{ github.sha }}" \
             --repo "${{ github.repository }}" \
             --title "LidarScan build ${{ github.run_number }}" \
@@ -94,7 +101,9 @@ jobs:
         continue-on-error: true
         with:
           name: LidarScan-unsigned-ipa
-          path: LidarScan-unsigned.ipa
+          path: |
+            LidarScan-unsigned.ipa
+            LidarPadEditor-unsigned.ipa
 
       - uses: actions/upload-artifact@v4
         if: failure()

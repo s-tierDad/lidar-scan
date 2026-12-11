@@ -10,7 +10,7 @@ settings:
     MARKETING_VERSION: "0.2.0"
     CURRENT_PROJECT_VERSION: "2"
     PRODUCT_BUNDLE_IDENTIFIER: com.nomad.lidarscan
-    TARGETED_DEVICE_FAMILY: "1,2"
+    TARGETED_DEVICE_FAMILY: "1"
 targets:
   LidarScan:
     type: application
@@ -40,6 +40,29 @@ targets:
           - UIInterfaceOrientationPortraitUpsideDown
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
+  LidarPadEditor:
+    type: application
+    platform: iOS
+    sources:
+      - path: PadEditor
+        excludes: [Info.plist]
+      - path: Sources/ModelTrimView.swift
+    settings:
+      base:
+        TARGETED_DEVICE_FAMILY: "2"
+        PRODUCT_BUNDLE_IDENTIFIER: com.nomad.lidarpadeditor
+    info:
+      path: PadEditor/Info.plist
+      properties:
+        CFBundleDisplayName: LiDAR Editor
+        UILaunchScreen: {}
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
   LidarScanTests:
     type: bundle.unit-test
     platform: iOS
@@ -51,6 +74,12 @@ targets:
         GENERATE_INFOPLIST_FILE: YES
         PRODUCT_BUNDLE_IDENTIFIER: com.nomad.lidarscan.tests
 schemes:
+  LidarPadEditor:
+    build:
+      targets:
+        LidarPadEditor: all
+    archive:
+      config: Release
   LidarScan:
     build:
       targets:
