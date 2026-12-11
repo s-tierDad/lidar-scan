@@ -3,12 +3,12 @@ import SwiftUI
 struct ContentView: View {
     @StateObject private var vm = ScannerViewModel()
 
+    @State private var showObject = false
     @State private var showLibrary = false
 
     var body: some View {
         ZStack {
-            ARScannerView(vm: vm)
-                .ignoresSafeArea()
+            if !showObject && !showLibrary { ARScannerView(vm: vm).ignoresSafeArea() }
 
             if vm.phase == .review, let mesh = vm.mesh {
                 ScanPreviewView(mesh: mesh, mode: vm.previewMode, wireframe: vm.wireframe)
@@ -24,6 +24,11 @@ struct ContentView: View {
             .padding(.bottom, 12)
         }
         .background(Color.black)
+        .fullScreenCover(isPresented: $showObject) {
+            #if !targetEnvironment(simulator)
+            if #available(iOS 17.0, *) { GuidedObjectView(label: vm.scanName) }
+            #endif
+        }
         .sheet(isPresented: $showLibrary) { SavedScansView() }
     }
 
@@ -124,7 +129,12 @@ struct ContentView: View {
                     .font(.caption2).foregroundStyle(.tertiary)
             }
             TextField("Scan name (optional)", text: $vm.scanName).textFieldStyle(.roundedBorder)
-            bigButton("Start Scan", systemImage: "viewfinder", tint: .green) { vm.start() }
+            #if !targetEnvironment(simulator)
+            if #available(iOS 17.0, *), GuidedObjectView.supported {
+                bigButton("Scan an object", systemImage: "cube.viewfinder", tint: .blue) { showObject = true }
+            }
+            #endif
+            bigButton("Scan a space", systemImage: "viewfinder", tint: .green) { vm.start() }
                 .disabled(!vm.lidarSupported)
         }
         .padding(12)
@@ -157,6 +167,8 @@ struct ContentView: View {
                 chip("PLY", $vm.exportPLY)
                 chip("OBJ", $vm.exportOBJ)
                 chip("USDZ", $vm.exportUSDZ)
+            }
+            HStack {
                 Spacer()
                 Toggle("Colors", isOn: $vm.includeColors)
                     .toggleStyle(.switch)

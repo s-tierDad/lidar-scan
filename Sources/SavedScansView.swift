@@ -19,7 +19,7 @@ private struct SavedScan: Identifiable {
             guard info.isDirectory == true else { return nil }
             let files = try fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
             let images = (try? fm.contentsOfDirectory(at: folder.appendingPathComponent("images"), includingPropertiesForKeys: nil)) ?? []
-            let photos = images.filter { $0.pathExtension.lowercased() == "jpg" }
+            let photos = images.filter { ["jpg", "jpeg", "heic", "heif", "png"].contains($0.pathExtension.lowercased()) }
             var thumb: UIImage?
             if let first = photos.min(by: { $0.lastPathComponent < $1.lastPathComponent }),
                let src = CGImageSourceCreateWithURL(first as CFURL, nil) {
@@ -49,6 +49,7 @@ struct SavedScansView: View {
     @State private var scans: [SavedScan] = []
     @State private var loading = true
     @State private var error: String?
+    @State private var rebuilding: SavedScan?
     @State private var copying: SavedScan?
     @State private var packing: URL?
     @State private var archives: [URL: URL] = [:]
@@ -70,7 +71,12 @@ struct SavedScansView: View {
                                 Text("\(scan.photos) photos · \(scan.date.formatted(date: .abbreviated, time: .shortened))").font(.caption)
                             }
                         }
-                        if !scan.hasManifest && scan.photos > 0 { Text("Photo poses unavailable. Original files can still be copied.").font(.caption) }
+                        if !scan.hasManifest && scan.photos > 0 && !FileManager.default.fileExists(atPath: scan.id.appendingPathComponent("object-capture").path) { Text("Photo poses unavailable. Original files can still be copied.").font(.caption) }
+                        #if !targetEnvironment(simulator)
+                        if #available(iOS 17.0, *), ObjectBuildView.supported, scan.photos > 0 {
+                            Button("Build object from saved photos") { rebuilding = scan }.disabled(packing != nil)
+                        }
+                        #endif
                         Button("Copy scan folder to Files") { copying = scan }
                         if let zip = archives[scan.id] {
                             ShareLink(item: zip) { Label("Share scan ZIP", systemImage: "square.and.arrow.up") }
@@ -87,6 +93,13 @@ struct SavedScansView: View {
             .navigationTitle("Saved scans")
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() }.disabled(packing != nil) } }
             .interactiveDismissDisabled(packing != nil)
+            .sheet(item: $rebuilding, onDismiss: {
+                do { scans = try SavedScan.list(); archives.removeAll() } catch { self.error = error.localizedDescription }
+            }) { scan in
+                #if !targetEnvironment(simulator)
+                if #available(iOS 17.0, *) { ObjectBuildView(folder: scan.id) }
+                #endif
+            }
             .sheet(item: $copying) { scan in FolderCopy(folder: scan.id) }
             .task {
                 do { scans = try await Task.detached(priority: .userInitiated) { try SavedScan.list() }.value }
