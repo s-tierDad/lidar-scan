@@ -1,0 +1,416 @@
+import Foundation
+import ARKit
+import RealityKit
+import CoreImage
+import ImageIO
+import UniformTypeIdentifiers
+import simd
+
+/// Runs the AR session and turns walking around a subject into a photogrammetry-grade photo set:
+///   images/IMG_0001.jpg   full-resolution stills (not video frames), sharp-checked, with EXIF focal length
+///   depth/IMG_0001.bin    LiDAR depth at the same moment (metres, Float32)
+///   conf/IMG_0001.bin     LiDAR confidence (UInt8)
+///   transforms.json       ARKit camera pose + intrinsics per photo (also opens in nerfstudio / our PC pipeline)
+///   info.json             mode, photo count, coverage
+final class PhotoCaptureController: NSObject, ObservableObject, ARSessionDelegate {
+
+    // UI state (updated a few times per second, not every frame)
+    @Published var photoCount = 0
+    @Published var rejectedBlurry = 0
+    @Published var guidance = "Starting camera…"
+    @Published var warning: String?
+    @Published var coverage = CoverageMap(mode: .object)
+    @Published var cameraSector: Int?
+    @Published var cameraBand: CoverageMap.Band?
+    @Published var centerSet = false
+    @Published var autoShutter = true
+    @Published var stillResolution = ""
+    @Published var flash = false
+
+    let mode: CaptureMode
+    let folder: URL
+    private let created = Date()
+    weak var arView: ARView?
+
+    private var frames: [Keyframe] = []
+    private var lastShotPos: SIMD3<Float>?
+    private var lastShotFwd: SIMD3<Float>?
+    private var lastShotTime: TimeInterval = 0
+    private var prevPos: SIMD3<Float>?
+    private var prevFwd: SIMD3<Float>?
+    private var prevTime: TimeInterval = 0
+    private var linSpeed: Float = 0
+    private var angSpeed: Float = 0
+    private var captureInFlight = false
+    private var pendingWrites = 0
+    private var lastUIUpdate: TimeInterval = 0
+    private var sharpHistory: [Double] = []
+    private var manualRequested = false
+    private var centerAnchor: AnchorEntity?
+    private let writeQueue = DispatchQueue(label: "capture.write", qos: .userInitiated)
+    private let ciContext = CIContext(options: [.cacheIntermediates: false])
+    private let lock = NSLock()
+
+    init(mode: CaptureMode) throws {
+        self.mode = mode
+        self.folder = try ScanStore.makeScanFolder(label: mode == .object ? "Object" : "Equipment")
+        super.init()
+        coverage = CoverageMap(mode: mode)
+        for sub in ["images", "depth", "conf"] {
+            try FileManager.default.createDirectory(at: folder.appendingPathComponent(sub), withIntermediateDirectories: true)
+        }
+        writeInfo(finished: false)
+    }
+
+    // MARK: session
+
+    func start(on view: ARView) {
+        arView = view
+        guard ARWorldTrackingConfiguration.isSupported else { warning = "This device can't run AR tracking."; return }
+        let config = ARWorldTrackingConfiguration()
+        // The video format whose high-resolution stills are the sharpest this phone offers.
+        if let fmt = ARWorldTrackingConfiguration.recommendedVideoFormatForHighResolutionFrameCapturing {
+            config.videoFormat = fmt
+        }
+        if ARWorldTrackingConfiguration.supportsFrameSemantics(.sceneDepth) {
+            config.frameSemantics.insert(.sceneDepth)
+        } else {
+            warning = "No LiDAR on this phone — photos still work, but scale will be estimated."
+        }
+        if ARWorldTrackingConfiguration.supportsSceneReconstruction(.mesh) {
+            config.sceneReconstruction = .mesh            // lets "Set Center" hit real surfaces
+        }
+        config.planeDetection = [.horizontal, .vertical]
+        config.isAutoFocusEnabled = true
+        config.environmentTexturing = .none
+        view.session.delegate = self
+        view.session.run(config, options: [.resetTracking, .removeExistingAnchors])
+        guidance = coverage.guidance(camera: nil)
+    }
+
+    func pause() {
+        arView?.session.pause()
+    }
+
+    // MARK: center
+
+    /// Ray-casts from the screen center to the subject; falls back to LiDAR depth, then a fixed distance.
+    func setCenter() {
+        guard let view = arView, let frame = view.session.currentFrame else { return }
+        let screenMid = CGPoint(x: view.bounds.midX, y: view.bounds.midY)
+        var point: SIMD3<Float>?
+        if let hit = view.raycast(from: screenMid, allowing: .estimatedPlane, alignment: .any).first {
+            let t = hit.worldTransform.columns.3
+            point = SIMD3(t.x, t.y, t.z)
+        }
+        let cam = frame.camera.transform
+        let pos = SIMD3(cam.columns.3.x, cam.columns.3.y, cam.columns.3.z)
+        let fwd = -SIMD3(cam.columns.2.x, cam.columns.2.y, cam.columns.2.z)
+        if point == nil, let d = centerDepth(frame) { point = pos + fwd * d }
+        var c = point ?? pos + fwd * mode.fallbackDistance
+        // The visible hit is the near surface; the subject's middle is a bit further in.
+        let push: Float = mode == .object ? 0.05 : 0.8
+        c += simd_normalize(SIMD3(fwd.x, 0, fwd.z)) * push
+        coverage.setCenter(c)
+        centerSet = true
+        placeMarker(at: c)
+        // Photos already taken still count once the center exists.
+        for f in frames {
+            let m = f.camToWorld
+            coverage.record(camera: SIMD3(m.columns.3.x, m.columns.3.y, m.columns.3.z),
+                            forward: -SIMD3(m.columns.2.x, m.columns.2.y, m.columns.2.z))
+        }
+        refreshUI(pos: pos, force: true)
+    }
+
+    private func centerDepth(_ frame: ARFrame) -> Float? {
+        guard let depth = frame.sceneDepth?.depthMap else { return nil }
+        CVPixelBufferLockBaseAddress(depth, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(depth, .readOnly) }
+        let w = CVPixelBufferGetWidth(depth), h = CVPixelBufferGetHeight(depth)
+        guard let base = CVPixelBufferGetBaseAddress(depth) else { return nil }
+        let row = CVPixelBufferGetBytesPerRow(depth)
+        var vals: [Float] = []
+        for y in (h / 2 - 4)...(h / 2 + 4) {
+            let p = (base + y * row).assumingMemoryBound(to: Float32.self)
+            for x in (w / 2 - 4)...(w / 2 + 4) where p[x].isFinite && p[x] > 0.1 { vals.append(p[x]) }
+        }
+        guard !vals.isEmpty else { return nil }
+        vals.sort()
+        return vals[vals.count / 2]
+    }
+
+    private func placeMarker(at c: SIMD3<Float>) {
+        guard let view = arView else { return }
+        if let old = centerAnchor { view.scene.removeAnchor(old) }
+        let anchor = AnchorEntity(world: c)
+        let r: Float = mode == .object ? 0.012 : 0.06
+        let dot = ModelEntity(mesh: .generateSphere(radius: r),
+                              materials: [UnlitMaterial(color: .systemPink)])
+        anchor.addChild(dot)
+        view.scene.addAnchor(anchor)
+        centerAnchor = anchor
+    }
+
+    // MARK: per-frame
+
+    func session(_ session: ARSession, didUpdate frame: ARFrame) {
+        let t = frame.timestamp
+        let m = frame.camera.transform
+        let pos = SIMD3(m.columns.3.x, m.columns.3.y, m.columns.3.z)
+        let fwd = -SIMD3(m.columns.2.x, m.columns.2.y, m.columns.2.z)
+
+        if let pp = prevPos, let pf = prevFwd, t > prevTime {
+            let dt = Float(t - prevTime)
+            let lin = simd_length(pos - pp) / dt
+            let ang = acos(min(1, max(-1, simd_dot(simd_normalize(fwd), simd_normalize(pf))))) / dt
+            linSpeed = 0.8 * linSpeed + 0.2 * lin                 // smoothed: one jittery frame doesn't block
+            angSpeed = 0.8 * angSpeed + 0.2 * ang
+        }
+        prevPos = pos; prevFwd = fwd; prevTime = t
+
+        if shouldShoot(frame: frame, pos: pos, fwd: fwd, time: t) {
+            shoot(session: session, trigger: frame)
+        }
+        refreshUI(pos: pos, force: false, frame: frame)
+    }
+
+    func requestManualShot() { manualRequested = true }
+
+    private func shouldShoot(frame: ARFrame, pos: SIMD3<Float>, fwd: SIMD3<Float>, time: TimeInterval) -> Bool {
+        guard !captureInFlight, pendingCount() < 3 else { return false }
+        guard case .normal = frame.camera.trackingState else { return false }
+        if DeviceProfile.isHot { return false }
+        if manualRequested { manualRequested = false; return true }
+        guard autoShutter, time - lastShotTime > 0.35 else { return false }
+        guard linSpeed < mode.maxLinearSpeed, angSpeed < mode.maxAngularSpeed else { return false }
+        if let light = frame.lightEstimate, light.ambientIntensity < 120 { return false }
+        guard let lp = lastShotPos, let lf = lastShotFwd else { return true }
+        let moved = simd_length(pos - lp)
+        let turned = acos(min(1, max(-1, simd_dot(simd_normalize(fwd), simd_normalize(lf)))))
+        return moved >= mode.minMove || turned >= mode.minTurn
+    }
+
+    private func pendingCount() -> Int { lock.lock(); defer { lock.unlock() }; return pendingWrites }
+
+    private func shoot(session: ARSession, trigger: ARFrame) {
+        captureInFlight = true
+        // LiDAR depth from the triggering frame (the still is taken within a few ms of it).
+        let depth = copyDepth(trigger)
+        session.captureHighResolutionFrame { [weak self] hiFrame, error in
+            guard let self = self else { return }
+            let frame = hiFrame ?? (error != nil ? session.currentFrame : nil)
+            DispatchQueue.main.async { self.captureInFlight = false }
+            guard let f = frame else { return }
+            self.store(frame: f, depth: depth)
+        }
+    }
+
+    private func copyDepth(_ frame: ARFrame) -> (d: [Float], c: [UInt8], w: Int, h: Int)? {
+        guard let sd = frame.sceneDepth else { return nil }
+        let dm = sd.depthMap
+        CVPixelBufferLockBaseAddress(dm, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(dm, .readOnly) }
+        let w = CVPixelBufferGetWidth(dm), h = CVPixelBufferGetHeight(dm)
+        guard let base = CVPixelBufferGetBaseAddress(dm) else { return nil }
+        let row = CVPixelBufferGetBytesPerRow(dm)
+        var d = [Float](repeating: 0, count: w * h)
+        for y in 0..<h {
+            let p = (base + y * row).assumingMemoryBound(to: Float32.self)
+            for x in 0..<w { d[y * w + x] = p[x] }
+        }
+        var c: [UInt8] = []
+        if let cm = sd.confidenceMap {
+            CVPixelBufferLockBaseAddress(cm, .readOnly)
+            defer { CVPixelBufferUnlockBaseAddress(cm, .readOnly) }
+            if let cb = CVPixelBufferGetBaseAddress(cm) {
+                let cr = CVPixelBufferGetBytesPerRow(cm)
+                c = [UInt8](repeating: 0, count: w * h)
+                for y in 0..<h {
+                    let p = (cb + y * cr).assumingMemoryBound(to: UInt8.self)
+                    for x in 0..<w { c[y * w + x] = p[x] }
+                }
+            }
+        }
+        return (d, c, w, h)
+    }
+
+    private func store(frame: ARFrame, depth: (d: [Float], c: [UInt8], w: Int, h: Int)?) {
+        let pixels = frame.capturedImage
+        let cam = frame.camera
+        let size = cam.imageResolution
+        let K = cam.intrinsics
+        let transform = cam.transform
+        lock.lock(); pendingWrites += 1; lock.unlock()
+
+        writeQueue.async { [weak self] in
+            guard let self = self else { return }
+            defer { self.lock.lock(); self.pendingWrites -= 1; self.lock.unlock() }
+
+            // Reject blurry stills: compare sharpness against this scan's own recent photos.
+            let sharp = Self.sharpness(pixels)
+            let history = DispatchQueue.main.sync { self.sharpHistory }
+            if history.count >= 5 {
+                let median = history.sorted()[history.count / 2]
+                if sharp < 0.5 * median {
+                    DispatchQueue.main.async { self.rejectedBlurry += 1 }
+                    return
+                }
+            }
+
+            let index = DispatchQueue.main.sync { self.frames.count + 1 }
+            let name = String(format: "IMG_%04d", index)
+            let imageURL = self.folder.appendingPathComponent("images/\(name).jpg")
+            let fx = K[0][0], fy = K[1][1], cx = K[2][0], cy = K[2][1]
+            guard self.writeJPEG(pixels, to: imageURL, fx: Double(fx), width: Double(size.width), height: Double(size.height)) else {
+                DispatchQueue.main.async { self.warning = "Couldn't save a photo — is the phone storage full?" }
+                return
+            }
+            var kf = Keyframe(index: index, name: name, imageURL: imageURL, camToWorld: transform,
+                              fx: fx, fy: fy, cx: cx, cy: cy,
+                              width: Int(size.width), height: Int(size.height),
+                              depth: [], confidence: [], depthW: 0, depthH: 0)
+            if let dep = depth {
+                let dData = dep.d.withUnsafeBufferPointer { Data(buffer: $0) }
+                try? dData.write(to: self.folder.appendingPathComponent("depth/\(name).bin"))
+                if !dep.c.isEmpty {
+                    try? Data(dep.c).write(to: self.folder.appendingPathComponent("conf/\(name).bin"))
+                }
+                kf.depthW = dep.w; kf.depthH = dep.h
+                kf.depth = [0]                    // marker only: the manifest just needs to know depth exists
+                kf.confidence = dep.c.isEmpty ? [] : [0]
+            }
+            DispatchQueue.main.async {
+                self.frames.append(kf)
+                self.sharpHistory.append(sharp)
+                if self.sharpHistory.count > 20 { self.sharpHistory.removeFirst() }
+                self.photoCount = self.frames.count
+                self.stillResolution = "\(Int(size.width))×\(Int(size.height))"
+                self.lastShotPos = SIMD3(transform.columns.3.x, transform.columns.3.y, transform.columns.3.z)
+                self.lastShotFwd = -SIMD3(transform.columns.2.x, transform.columns.2.y, transform.columns.2.z)
+                self.lastShotTime = frame.timestamp
+                self.coverage.record(camera: self.lastShotPos!, forward: self.lastShotFwd!)
+                self.flash = true
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { self.flash = false }
+                if self.frames.count % 10 == 0 { self.saveManifest() }
+            }
+        }
+    }
+
+    /// Variance of a Laplacian over the central part of the luma plane. Higher = sharper.
+    static func sharpness(_ pb: CVPixelBuffer) -> Double {
+        CVPixelBufferLockBaseAddress(pb, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(pb, .readOnly) }
+        guard CVPixelBufferGetPlaneCount(pb) >= 1, let base = CVPixelBufferGetBaseAddressOfPlane(pb, 0) else { return 0 }
+        let w = CVPixelBufferGetWidthOfPlane(pb, 0), h = CVPixelBufferGetHeightOfPlane(pb, 0)
+        let row = CVPixelBufferGetBytesPerRowOfPlane(pb, 0)
+        let p = base.assumingMemoryBound(to: UInt8.self)
+        let win = min(900, min(w, h) - 4)
+        let x0 = (w - win) / 2, y0 = (h - win) / 2
+        var sum = 0.0, sumSq = 0.0, n = 0.0
+        var y = y0 + 1
+        while y < y0 + win - 1 {
+            var x = x0 + 1
+            while x < x0 + win - 1 {
+                let c = Int(p[y * row + x])
+                let lap = Int(p[(y - 1) * row + x]) + Int(p[(y + 1) * row + x]) + Int(p[y * row + x - 1]) + Int(p[y * row + x + 1]) - 4 * c
+                let v = Double(lap)
+                sum += v; sumSq += v * v; n += 1
+                x += 2
+            }
+            y += 2
+        }
+        guard n > 0 else { return 0 }
+        let mean = sum / n
+        return sumSq / n - mean * mean
+    }
+
+    private func writeJPEG(_ pb: CVPixelBuffer, to url: URL, fx: Double, width: Double, height: Double) -> Bool {
+        let image = CIImage(cvPixelBuffer: pb)
+        guard let cg = ciContext.createCGImage(image, from: image.extent),
+              let dest = CGImageDestinationCreateWithURL(url as CFURL, UTType.jpeg.identifier as CFString, 1, nil)
+        else { return false }
+        // 35 mm-equivalent focal length (diagonal rule) lets RealityScan start from the right lens.
+        let diag = (width * width + height * height).squareRoot()
+        let f35 = Int((fx * 43.2666 / diag).rounded())
+        let props: [CFString: Any] = [
+            kCGImageDestinationLossyCompressionQuality: 0.93,
+            kCGImagePropertyOrientation: 1,
+            kCGImagePropertyExifDictionary: [
+                kCGImagePropertyExifFocalLenIn35mmFilm: f35,
+                kCGImagePropertyExifPixelXDimension: Int(width),
+                kCGImagePropertyExifPixelYDimension: Int(height)
+            ] as [CFString: Any],
+            kCGImagePropertyTIFFDictionary: [
+                kCGImagePropertyTIFFMake: "Apple",
+                kCGImagePropertyTIFFModel: "\(DeviceProfile.modelIdentifier) LiDAR Scan"
+            ] as [CFString: Any]
+        ]
+        CGImageDestinationAddImage(dest, cg, props as CFDictionary)
+        return CGImageDestinationFinalize(dest)
+    }
+
+    // MARK: UI refresh
+
+    private func refreshUI(pos: SIMD3<Float>, force: Bool, frame: ARFrame? = nil) {
+        let now = CACurrentMediaTime()
+        guard force || now - lastUIUpdate > 0.2 else { return }
+        lastUIUpdate = now
+        let loc = coverage.locate(camera: pos)
+        cameraSector = loc?.sector
+        cameraBand = loc?.band
+        var g = coverage.guidance(camera: pos)
+        if let f = frame {
+            switch f.camera.trackingState {
+            case .limited(.excessiveMotion): g = "Slow down — moving too fast for sharp photos."
+            case .limited(.insufficientFeatures): g = "Not enough detail in view — include more of the scene."
+            case .limited(.initializing), .limited(.relocalizing): g = "Hold steady, tracking is starting…"
+            case .notAvailable: g = "Tracking lost — point back at where you were."
+            default: break
+            }
+            if let l = f.lightEstimate, l.ambientIntensity < 120 { g = "Too dark — add light or step out of shadow." }
+        }
+        if DeviceProfile.isHot { g = "Phone is hot — photos paused until it cools." }
+        if centerSet, let d = loc?.distance, mode == .object {
+            if d > 1.6 { g = "Move closer — about one arm's length away." }
+            else if d < 0.18 { g = "Too close — back up a little." }
+        }
+        if linSpeed > mode.maxLinearSpeed * 1.3 { g = "Slow down — walk slower for sharp photos." }
+        if guidance != g { guidance = g }
+    }
+
+    // MARK: finish
+
+    func saveManifest() {
+        let snapshot = frames
+        let folder = self.folder
+        writeQueue.async {
+            try? KeyframeRecorder.writeManifest(snapshot, to: folder)
+        }
+        writeInfo(finished: false)
+    }
+
+    /// Waits for in-flight photos, writes the manifest, stops the camera.
+    func finish(completion: @escaping (URL) -> Void) {
+        pause()
+        // Give a still that is mid-capture time to arrive, then flush the write queue behind it.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [self] in
+          writeQueue.async {
+            // Let pending writes land (they were queued before this block).
+            DispatchQueue.main.async {
+                let snapshot = self.frames
+                try? KeyframeRecorder.writeManifest(snapshot, to: self.folder)
+                self.writeInfo(finished: true)
+                completion(self.folder)
+            }
+          }
+        }
+    }
+
+    private func writeInfo(finished: Bool) {
+        let info = ScanInfo(mode: mode, created: created, photos: frames.count,
+                            coverage: coverage.score, finished: finished,
+                            rejectedBlurry: rejectedBlurry, appVersion: ScanInfo.currentVersion)
+        try? info.write(to: folder)
+    }
+}
