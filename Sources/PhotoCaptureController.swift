@@ -26,6 +26,16 @@ final class PhotoCaptureController: NSObject, ObservableObject, ARSessionDelegat
     @Published var autoShutter = true
     @Published var stillResolution = ""
     @Published var flash = false
+    @Published var attitude = Attitude()
+
+    /// Live phone orientation for the on-screen level, aim ring and height gauge.
+    struct Attitude: Equatable {
+        var rollDeg: Double?          // 0 = phone held straight (portrait); nil when aiming straight up/down
+        var aimPoint: CGPoint?        // subject center projected on screen
+        var elevationDeg: Double?     // camera height angle above the subject center
+        var pass: CoverageMap.Band?   // which lap to be on now
+    }
+    private var lastAttitudeUpdate: TimeInterval = 0
 
     let mode: CaptureMode
     let folder: URL
@@ -173,6 +183,31 @@ final class PhotoCaptureController: NSObject, ObservableObject, ARSessionDelegat
             shoot(session: session, trigger: frame)
         }
         refreshUI(pos: pos, force: false, frame: frame)
+        updateAttitude(frame: frame, pos: pos, fwd: fwd)
+    }
+
+    /// ~20 Hz: phone roll, where the subject center sits on screen, and camera elevation.
+    private func updateAttitude(frame: ARFrame, pos: SIMD3<Float>, fwd: SIMD3<Float>) {
+        let now = CACurrentMediaTime()
+        guard now - lastAttitudeUpdate > 0.05 else { return }
+        lastAttitudeUpdate = now
+        let m = frame.camera.transform
+        // ARKit's camera axes follow the landscape sensor. Held in portrait, screen-up = camera -x and screen-right = camera +y.
+        let camX = SIMD3(m.columns.0.x, m.columns.0.y, m.columns.0.z)
+        let camY = SIMD3(m.columns.1.x, m.columns.1.y, m.columns.1.z)
+        let worldUp = SIMD3<Float>(0, 1, 0)
+        var a = Attitude()
+        if abs(simd_dot(simd_normalize(fwd), worldUp)) < 0.9 {
+            let right = simd_dot(worldUp, camY)        // world-up as seen on screen
+            let up = simd_dot(worldUp, -camX)
+            a.rollDeg = Double(atan2(right, up) * 180 / .pi)
+        }
+        if let c = coverage.center, let view = arView, simd_dot(c - pos, fwd) > 0 {
+            a.aimPoint = view.project(c)
+        }
+        a.elevationDeg = coverage.elevation(camera: pos).map(Double.init)
+        a.pass = coverage.currentPass
+        if a != attitude { attitude = a }
     }
 
     func requestManualShot() { manualRequested = true }

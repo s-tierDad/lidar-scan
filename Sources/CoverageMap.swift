@@ -56,14 +56,41 @@ struct CoverageMap {
         return min(1, 0.6 * level + 0.25 * high + 0.15 * low)
     }
 
+    /// Fill targets per pass: level and high need (almost) the full ring, low only part of it.
+    func target(for band: Band) -> Int {
+        let needLow = mode == .equipment ? 0.6 : 0.4
+        return band == .low ? Int(Double(CoverageMap.sectors) * needLow) : CoverageMap.sectors - 2
+    }
+
+    /// The pass to work on now: level first, then high, then low. nil when all are done.
+    var currentPass: Band? {
+        for band in [Band.level, .high, .low] where filled(band) < target(for: band) { return band }
+        return nil
+    }
+
+    /// Elevation window (degrees) of a pass, for the height gauge.
+    func elevationRange(_ band: Band) -> ClosedRange<Float> {
+        switch band {
+        case .low: return -60...mode.lowBelow
+        case .level: return mode.lowBelow...mode.highAbove
+        case .high: return mode.highAbove...80
+        }
+    }
+
+    /// Camera elevation above the subject center, degrees.
+    func elevation(camera p: SIMD3<Float>) -> Float? {
+        guard let c = center else { return nil }
+        let v = p - c
+        let horiz = sqrt(v.x * v.x + v.z * v.z)
+        guard horiz > 0.03 else { return nil }
+        return atan2(v.y, horiz) * 180 / .pi
+    }
+
     /// One plain instruction for the person holding the phone.
     func guidance(camera p: SIMD3<Float>?) -> String {
         guard center != nil else { return "Aim at the middle of the subject and tap Set Center." }
-        let order: [Band] = [.level, .high, .low]
-        let needLow = mode == .equipment ? 0.6 : 0.4         // low pass only needs partial coverage
-        for band in order {
-            let target = band == .low ? Int(Double(CoverageMap.sectors) * needLow) : CoverageMap.sectors - 2
-            if filled(band) >= target { continue }
+        for band in [Band.level, .high, .low] {
+            if filled(band) >= target(for: band) { continue }
             let passName: String
             switch band {
             case .level: passName = mode.passNames.level

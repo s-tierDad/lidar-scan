@@ -21,6 +21,7 @@ struct CaptureScreen: View {
         ZStack {
             if let c = ctl.controller {
                 CameraView(controller: c).ignoresSafeArea()
+                AttitudeLayer(c: c).ignoresSafeArea()
                 Overlay(c: c, mode: mode, finishing: finishing,
                         onDone: { finish(c) },
                         onCancel: { confirmCancel = true })
@@ -75,6 +76,14 @@ private struct CameraView: UIViewRepresentable {
     static func dismantleUIView(_ uiView: ARView, coordinator: ()) { uiView.session.pause() }
 }
 
+/// Re-renders only the orientation aids at ~20 Hz, not the whole HUD.
+private struct AttitudeLayer: View {
+    @ObservedObject var c: PhotoCaptureController
+    var body: some View {
+        AttitudeOverlay(attitude: c.attitude, coverage: c.coverage, centerSet: c.centerSet)
+    }
+}
+
 private struct Overlay: View {
     @ObservedObject var c: PhotoCaptureController
     let mode: CaptureMode
@@ -124,6 +133,7 @@ private struct Overlay: View {
 
             if !c.centerSet {
                 Image(systemName: "plus.viewfinder").font(.system(size: 64, weight: .thin)).foregroundStyle(.white)
+                    .offset(y: -40)
                 Spacer()
             }
 
