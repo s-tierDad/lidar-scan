@@ -1,4 +1,13 @@
-# LiDAR Scan v2 — iPhone 17 Pro Max capture → RealityScan models
+# LiDAR Scan v3 — iPhone 17 Pro Max capture, vision modes, one-tap PC
+
+**Always-current app download:** https://github.com/s-tierDad/lidar-scan/releases/latest/download/LidarScan-unsigned.ipa
+
+## Vision (live, GPU)
+HEAT·MAP, HUNTER, NIGHT, SONAR and LIDAR-X are rendered by one Metal pass over the camera and LiDAR at display rate.
+The heat-style modes colour by **distance** (near = hot). The iPhone has no thermal sensor, so they don't show
+temperature. NIGHT amplifies the camera and blends in LiDAR relief as light drops. SONAR and LIDAR-X use only the laser,
+so they work in total darkness out to about 5 m. The reticle shows range, and the phone pulses faster as obstacles get
+closer than 2 m.
 
 **Why v2 changed direction:** the iPhone's LiDAR is only 256×192 points with a range of about 5 m. Meshes built from it
 are lumpy, blotchy and full of holes on anything big. That was the problem with v1, and it's the same reason Scaniverse's
@@ -28,8 +37,8 @@ Each scan folder holds `images/*.jpg` (stills with EXIF focal length), `depth/` 
 ## Send to PC (one tap)
 1. On the PC, double-click `pc/Start_Receiver.bat` and leave the window open. The first run installs Python if it's missing
    and sets itself up. If Windows Firewall asks, allow it on **Private networks**.
-2. On the phone, open a scan and tap **Send to PC**. It finds the PC by itself. The first time, type the 6-digit PIN shown in
-   the receiver window.
+2. On the phone, open a scan and tap **Send to PC**. It finds the PC by itself. The first time, tap **Scan pairing code on PC**
+   and point the phone at the QR picture the receiver opens. You can type the 6-digit PIN instead.
 3. The scan lands in `Documents\LiDAR Scans\` and RealityScan starts building it (switch this off in the send screen if you
    don't want that).
 The phone and PC must be on the same Wi-Fi. On site, connect the PC to the phone's hotspot. If discovery is blocked, type the
