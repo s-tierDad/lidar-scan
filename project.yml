@@ -40,11 +40,24 @@ targets:
           - UIInterfaceOrientationPortraitUpsideDown
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
+  LidarScanTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources: [Tests]
+    dependencies:
+      - target: LidarScan
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: com.nomad.lidarscan.tests
 schemes:
   LidarScan:
     build:
       targets:
         LidarScan: all
+    test:
+      targets:
+        - LidarScanTests
     run:
       config: Debug
     archive:

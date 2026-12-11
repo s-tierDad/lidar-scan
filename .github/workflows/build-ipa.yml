@@ -6,7 +6,7 @@ name: Build unsigned IPA
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'preview/**']
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -15,6 +15,20 @@ permissions:
   contents: write
 
 jobs:
+  pc-round-trip:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: pc/requirements.txt
+      - name: Install reconstruction tools
+        run: python -m pip install -r pc/requirements.txt
+      - name: Reconstruct and score a synthetic room from 60 views
+        run: python pc/selftest.py
+
   build:
     runs-on: macos-15
     steps:
@@ -25,6 +39,13 @@ jobs:
 
       - name: Generate Xcode project
         run: xcodegen generate
+
+      - name: Test photo projection, scan exports and archive replacement on iOS
+        run: |
+          DEVICE=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; print(next(d["udid"] for runtime, devices in json.load(sys.stdin)["devices"].items() if "iOS" in runtime for d in devices if d["name"].startswith("iPhone")))')
+          xcodebuild test -project LidarScan.xcodeproj -scheme LidarScan \
+            -destination "platform=iOS Simulator,id=$DEVICE" -parallel-testing-enabled NO \
+            -derivedDataPath simulator-build CODE_SIGNING_ALLOWED=NO
 
       - name: Build for device (no code signing)
         run: |
@@ -58,13 +79,14 @@ jobs:
         run: |
           TAG="build-${{ github.run_number }}"
           gh release create "$TAG" LidarScan-unsigned.ipa \
+            --target "${{ github.sha }}" \
             --repo "${{ github.repository }}" \
             --title "LidarScan build ${{ github.run_number }}" \
             --notes "Unsigned IPA from commit ${{ github.sha }}. Install with Sideloadly." \
             --prerelease
 
       - uses: actions/upload-artifact@v4
-        continue-on-error: ${{ github.event_name != 'pull_request' }}
+        continue-on-error: true
         with:
           name: LidarScan-unsigned-ipa
           path: LidarScan-unsigned.ipa
