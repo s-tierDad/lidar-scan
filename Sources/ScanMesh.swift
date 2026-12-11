@@ -9,6 +9,7 @@ struct ScanMesh {
     var colors: [SIMD3<UInt8>] = []        // colour used for export: photo colour once baked, else class colour
     var indices: [UInt32] = []             // 3 per triangle
     var hasPhotoColor = false
+    var observedPhotoVertices = 0
 
     var vertexCount: Int { positions.count }
     var triangleCount: Int { indices.count / 3 }

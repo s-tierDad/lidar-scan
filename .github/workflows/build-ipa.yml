@@ -7,6 +7,8 @@ name: Build unsigned IPA
 on:
   push:
     branches: [main]
+  pull_request:
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -50,6 +52,7 @@ jobs:
       # Releases don't count against the account's Actions artifact storage quota,
       # so the IPA always lands somewhere downloadable.
       - name: Publish IPA as a GitHub Release
+        if: github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -61,7 +64,7 @@ jobs:
             --prerelease
 
       - uses: actions/upload-artifact@v4
-        continue-on-error: true
+        continue-on-error: ${{ github.event_name != 'pull_request' }}
         with:
           name: LidarScan-unsigned-ipa
           path: LidarScan-unsigned.ipa

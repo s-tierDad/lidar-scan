@@ -8,11 +8,14 @@ enum ScanStore {
         return docs.appendingPathComponent("Scans", isDirectory: true)
     }
 
-    static func makeScanFolder() throws -> URL {
+    static func makeScanFolder(label: String = "") throws -> URL {
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US_POSIX")
         f.dateFormat = "yyyy-MM-dd_HHmmss"
-        let folder = scansRoot.appendingPathComponent("Scan_" + f.string(from: Date()), isDirectory: true)
+        let clean = label.components(separatedBy: CharacterSet.alphanumerics.union(.init(charactersIn: "-_ ")).inverted)
+            .joined(separator: " ").split(whereSeparator: { $0.isWhitespace }).joined(separator: "-")
+        let prefix = clean.isEmpty ? "Scan" : String(clean.prefix(32))
+        let folder = scansRoot.appendingPathComponent(prefix + "_" + f.string(from: Date()) + "_" + String(UUID().uuidString.prefix(8)), isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         return folder
     }
@@ -26,8 +29,15 @@ enum ScanStore {
         NSFileCoordinator().coordinate(readingItemAt: folder, options: [.forUploading], error: &coordError) { zipped in
             let dest = folder.deletingLastPathComponent().appendingPathComponent(folder.lastPathComponent + ".zip")
             do {
-                try? FileManager.default.removeItem(at: dest)
-                try FileManager.default.copyItem(at: zipped, to: dest)
+                let fm = FileManager.default
+                let staging = dest.deletingLastPathComponent().appendingPathComponent("." + UUID().uuidString)
+                defer { try? fm.removeItem(at: staging) }
+                try fm.copyItem(at: zipped, to: staging)
+                if fm.fileExists(atPath: dest.path) {
+                    _ = try fm.replaceItemAt(dest, withItemAt: staging)
+                } else {
+                    try fm.moveItem(at: staging, to: dest)
+                }
                 result = dest
             } catch {
                 thrown = error

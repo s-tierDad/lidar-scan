@@ -3,6 +3,8 @@ import SwiftUI
 struct ContentView: View {
     @StateObject private var vm = ScannerViewModel()
 
+    @State private var showLibrary = false
+
     var body: some View {
         ZStack {
             ARScannerView(vm: vm)
@@ -22,6 +24,7 @@ struct ContentView: View {
             .padding(.bottom, 12)
         }
         .background(Color.black)
+        .sheet(isPresented: $showLibrary) { SavedScansView() }
     }
 
     // MARK: top HUD
@@ -31,6 +34,9 @@ struct ContentView: View {
                 Text("LiDAR Scan")
                     .font(.headline)
                 Spacer()
+                if vm.phase == .idle || (vm.phase == .review && !vm.isExporting && !vm.isZipping) {
+                    Button { showLibrary = true } label: { Label("Saved scans", systemImage: "folder") }
+                }
                 if vm.phase == .scanning {
                     Toggle("Mesh", isOn: $vm.showOverlay)
                         .toggleStyle(.switch)
@@ -75,7 +81,7 @@ struct ContentView: View {
             VStack(spacing: 8) {
                 Text(vm.photos < 25
                      ? "Cover every surface. Move slowly, orbit objects, keep 0.5–3 m away."
-                     : "Good photo coverage. Keep going until nothing is left uncovered.")
+                     : "Revisit the far side and look behind objects. Overlap each pass.")
                     .font(.footnote)
                     .multilineTextAlignment(.center)
                     .padding(8)
@@ -117,6 +123,7 @@ struct ContentView: View {
                 Text(DeviceProfile.summary)
                     .font(.caption2).foregroundStyle(.tertiary)
             }
+            TextField("Scan name (optional)", text: $vm.scanName).textFieldStyle(.roundedBorder)
             bigButton("Start Scan", systemImage: "viewfinder", tint: .green) { vm.start() }
                 .disabled(!vm.lidarSupported)
         }
@@ -130,6 +137,7 @@ struct ContentView: View {
                 let s = m.size
                 HStack(spacing: 16) {
                     stat("Size W×H×D", String(format: "%.2f × %.2f × %.2f m", s.x, s.y, s.z))
+                    if m.hasPhotoColor { stat("Photo coverage", (Double(m.observedPhotoVertices) / Double(max(1, m.vertexCount))).formatted(.percent.precision(.fractionLength(0)))) }
                     stat("Surface", String(format: "%.1f m²", m.surfaceArea))
                     stat("Triangles", m.triangleCount.formatted())
                 }
@@ -159,7 +167,7 @@ struct ContentView: View {
             if vm.exportedFiles.isEmpty {
                 bigButton(vm.isExporting ? "Saving…" : "Save 3D Model",
                           systemImage: "square.and.arrow.down", tint: .blue) { vm.export() }
-                    .disabled(vm.isExporting)
+                    .disabled(vm.isExporting || vm.isZipping)
             } else {
                 VStack(spacing: 8) {
                     if let name = vm.savedFolderName {
@@ -178,7 +186,7 @@ struct ContentView: View {
                 }
             }
 
-            if vm.photoCountFinal > 0 {
+            if vm.datasetReady {
                 if let zip = vm.datasetZip {
                     ShareLink(item: zip) {
                         Label("Share dataset for PC (\(vm.photoCountFinal) photos)", systemImage: "externaldrive.badge.icloud")
@@ -200,11 +208,12 @@ struct ContentView: View {
                             .background(Color.purple.opacity(vm.isZipping ? 0.5 : 1), in: RoundedRectangle(cornerRadius: 12))
                             .foregroundStyle(.white)
                     }
-                    .disabled(vm.isZipping)
+                    .disabled(vm.isZipping || vm.isExporting)
                 }
             }
 
             Button("New scan") { vm.newScan() }
+                .disabled(vm.isExporting || vm.isZipping)
                 .font(.subheadline)
         }
         .padding(14)

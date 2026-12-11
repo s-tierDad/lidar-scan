@@ -9,6 +9,7 @@ enum ScanPhase { case idle, scanning, processing, review }
 final class ScannerViewModel: ObservableObject {
 
     // MARK: published UI state
+    @Published var scanName = ""
     @Published var phase: ScanPhase = .idle
     @Published var quality: ScanQuality = .high
     @Published var photoFormat: PhotoFormat = .maxRes
@@ -36,6 +37,7 @@ final class ScannerViewModel: ObservableObject {
     @Published var exportedFiles: [URL] = []
     @Published var savedFolderName: String?
     @Published var datasetZip: URL?
+    @Published var datasetReady = false
     @Published var isZipping = false
     @Published var photoCountFinal = 0
 
@@ -64,8 +66,9 @@ final class ScannerViewModel: ObservableObject {
         previewMode = .photo
         wireframe = false
         datasetZip = nil
+        datasetReady = false
         do {
-            let folder = try ScanStore.makeScanFolder()
+            let folder = try ScanStore.makeScanFolder(label: scanName)
             sessionFolder = folder
             savedFolderName = nil
             recorder.reset(quality: quality, folder: folder)
@@ -114,11 +117,25 @@ final class ScannerViewModel: ObservableObject {
             let folder = self.sessionFolder
 
             // Always save the raw dataset (photos + poses + LiDAR depth) and the raw LiDAR mesh.
+            var saveNotice: String?
             if let folder = folder {
-                try? KeyframeRecorder.writeManifest(frames, to: folder)
-                try? MeshExporter.writePLY(result, to: folder.appendingPathComponent("lidar_mesh.ply"), includeColors: true)
+                do {
+                    try MeshExporter.writePLY(result, to: folder.appendingPathComponent("lidar_mesh.ply"), includeColors: true)
+                    try KeyframeRecorder.writeManifest(frames, to: folder)
+                } catch {
+                    saveNotice = "Incomplete capture: \(error.localizedDescription). Saved files are in Saved scans."
+                }
             }
-            DispatchQueue.main.async { self.photoCountFinal = frames.count }
+            let ready = saveNotice == nil && folder != nil && !frames.isEmpty
+            if saveNotice == nil && self.recorder.failedWrites > 0 {
+                saveNotice = "\(self.recorder.failedWrites) camera frames could not be saved. Free space before your next scan."
+            }
+            let notice = saveNotice
+            DispatchQueue.main.async {
+                self.photoCountFinal = frames.count
+                self.datasetReady = ready
+                self.message = notice
+            }
 
             if !q.buildsOnPhone {
                 self.report(1.0, "Dataset saved")
@@ -127,7 +144,9 @@ final class ScannerViewModel: ObservableObject {
                     self.triangles = result.triangleCount
                     self.vertices = result.vertexCount
                     self.previewMode = .surface
-                    self.message = "Pro capture saved (\(frames.count) photos). Tap “Share dataset for PC”, then build the textured model on your PC."
+                    if let notice = notice { self.message = notice }
+                    else if frames.isEmpty { self.message = "No camera photos captured. Export the LiDAR mesh or scan again." }
+                    else { self.message = "Pro capture saved (\(frames.count) photos). Tap “Share dataset for PC”, then build the textured model on your PC." }
                     self.phase = .review
                 }
                 return
@@ -153,7 +172,7 @@ final class ScannerViewModel: ObservableObject {
                 self.triangles = result.triangleCount
                 self.vertices = result.vertexCount
                 self.previewMode = result.hasPhotoColor ? .photo : .surface
-                if !result.hasPhotoColor {
+                if !result.hasPhotoColor && notice == nil {
                     self.message = "No usable photos were captured, so the model has surface colors only. Scan a bit slower next time."
                 }
                 self.phase = .review
@@ -169,6 +188,7 @@ final class ScannerViewModel: ObservableObject {
     }
 
     func newScan() {
+        scanName = ""
         mesh = nil
         exportedFiles = []
         savedFolderName = nil

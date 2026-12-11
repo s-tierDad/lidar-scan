@@ -63,23 +63,27 @@ class View:
         return self.cam_to_world_gl[:3, 3]
 
 
-def load_dataset(root: Path):
+def load_dataset(root: Path, require_depth=True):
     meta = json.loads((root / "transforms.json").read_text())
-    if "depth_w" not in meta:
+    if require_depth and "depth_w" not in meta:
         sys.exit("This dataset has no LiDAR depth maps. Use `lidarpipe.py colmap` for a photo-only reconstruction.")
-    dw, dh = int(meta["depth_w"]), int(meta["depth_h"])
+    dw, dh = int(meta.get("depth_w", 0)), int(meta.get("depth_h", 0))
     views = []
     for i, fr in enumerate(meta["frames"]):
+        if require_depth and not fr.get("depth_file_path"):
+            continue
         views.append(View(
             idx=i,
             image_path=root / fr["file_path"],
-            depth_path=root / fr["depth_file_path"],
+            depth_path=root / fr.get("depth_file_path", ""),
             conf_path=root / fr.get("conf_file_path", ""),
             W=int(fr.get("w", meta["w"])), H=int(fr.get("h", meta["h"])),
             fx=float(fr.get("fl_x", meta["fl_x"])), fy=float(fr.get("fl_y", meta["fl_y"])),
             cx=float(fr.get("cx", meta["cx"])), cy=float(fr.get("cy", meta["cy"])),
             cam_to_world_gl=np.array(fr["transform_matrix"], dtype=np.float64),
         ))
+    if not views:
+        sys.exit("No usable frames for this operation.")
     return views, dw, dh
 
 
@@ -561,7 +565,7 @@ def cmd_check(a):
 
 
 def cmd_colmap(a):
-    views, _, _ = load_dataset(Path(a.dataset))
+    views, _, _ = load_dataset(Path(a.dataset), require_depth=False)
     export_colmap(views, Path(a.out), Path(a.dataset))
 
 
