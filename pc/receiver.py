@@ -20,14 +20,21 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
 import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlparse
 
 PORT = int(os.environ.get("LIDARSCAN_PORT", "8765"))
-HERE = Path(__file__).resolve().parent
-CONFIG = HERE / "receiver_config.json"
+# Installed as an .exe (PyInstaller) the program lives next to Build_Model.bat; settings go in AppData.
+FROZEN = getattr(sys, "frozen", False)
+HERE = Path(sys.executable).resolve().parent if FROZEN else Path(__file__).resolve().parent
+_appdata = Path(os.environ.get("APPDATA") or (Path.home() / ".config")) / "LiDAR Scan"
+DATA = _appdata if FROZEN else HERE
+DATA.mkdir(parents=True, exist_ok=True)
+CONFIG = DATA / "receiver_config.json"
+VERSION = "3.0.0"
 SERVICE = "_lidarscan._tcp.local."
 
 
@@ -134,7 +141,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         path = urlparse(self.path).path
         if path == "/ping":
-            self._json(200, {"ok": True, "name": State.name, "pin_ok": self._pin_ok(), "version": 1})
+            self._json(200, {"ok": True, "name": State.name, "pin_ok": self._pin_ok(), "version": VERSION})
         else:
             self._json(404, {"ok": False, "error": "not found"})
 
@@ -238,7 +245,7 @@ def show_pairing_qr(url: str) -> None:
     except Exception:
         pass
     try:
-        img_path = HERE / "pair_qr.png"
+        img_path = DATA / "pair_qr.png"
         qr.make_image(fill_color="black", back_color="white").save(img_path)
         if os.name == "nt":
             os.startfile(img_path)  # opens in Photos so it's big and easy to scan
@@ -246,7 +253,44 @@ def show_pairing_qr(url: str) -> None:
         pass
 
 
+def selftest() -> int:
+    """Starts the server on a spare port, uploads a tiny scan, checks it lands and unzips. Used by CI."""
+    import io
+    import tempfile
+    import urllib.request
+    global PORT
+    tmp = Path(tempfile.mkdtemp())
+    State.cfg = {"pin": "123456", "root": str(tmp / "scans")}
+    Path(State.cfg["root"]).mkdir(parents=True)
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    PORT = httpd.server_address[1]
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr("Scan_Test/images/IMG_0001.jpg", b"\xff\xd8\xff\xd9")
+        z.writestr("Scan_Test/transforms.json", "{}")
+    base = f"http://127.0.0.1:{PORT}"
+    ping = json.loads(urllib.request.urlopen(base + "/ping").read())
+    assert ping["ok"] and ping["version"] == VERSION, ping
+    req = urllib.request.Request(base + "/upload?name=Scan_Test.zip", data=buf.getvalue(), method="POST",
+                                 headers={"X-Pin": "123456", "Content-Type": "application/zip"})
+    res = json.loads(urllib.request.urlopen(req).read())
+    assert res["ok"] and res["photos"] == 1, res
+    bad = urllib.request.Request(base + "/upload?name=x.zip", data=b"x", method="POST", headers={"X-Pin": "000000"})
+    try:
+        urllib.request.urlopen(bad)
+        raise AssertionError("wrong PIN was accepted")
+    except urllib.error.HTTPError as e:
+        assert e.code == 403
+    import qrcode, zeroconf  # noqa: F401  (bundled into the .exe)
+    httpd.shutdown()
+    print(f"SELFTEST OK - receiver {VERSION}")
+    return 0
+
+
 def main() -> int:
+    if "--selftest" in sys.argv:
+        return selftest()
     State.cfg = load_config()
     root = Path(State.cfg["root"])
     root.mkdir(parents=True, exist_ok=True)
@@ -259,7 +303,7 @@ def main() -> int:
     zc = advertise(ip)
     bar = "=" * 58
     print(bar)
-    print("  LiDAR Scan receiver is running - leave this window open")
+    print(f"  LiDAR Scan PC {VERSION} - receiver is running, leave this window open")
     print(bar)
     print(f"  PC name : {State.name}")
     print(f"  Address : {ip}:{PORT}")

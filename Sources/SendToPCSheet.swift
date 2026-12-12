@@ -136,7 +136,7 @@ struct SendToPCSheet: View {
             }
             .font(.subheadline)
 
-            Text("First time? On the PC double-click **pc/Start_Receiver.bat** and leave it open. Phone and PC on the same Wi-Fi — on site, connect the PC to the phone's hotspot.")
+            Text("First time? On the PC open **LiDAR Scan Receiver** (from the PC installer) and leave it open. Phone and PC on the same Wi-Fi — on site, connect the PC to the phone's hotspot.")
                 .font(.footnote).foregroundStyle(.secondary)
         }
     }

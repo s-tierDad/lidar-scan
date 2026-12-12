@@ -1,38 +1,40 @@
-name: Build unsigned IPA
+name: Release (iPhone app + PC app)
 
-# Runs on GitHub's free macOS machines, so no Mac is needed on your side.
-# Download the "LidarScan-unsigned-ipa" artifact, then sign + install it
-# on your iPhone with Sideloadly (Windows/Mac) or AltStore using your free Apple ID.
-
-# Mac build minutes are limited on private repos (each Mac minute counts as 10),
-# so this only runs when the app itself changes.
+# One release per version, with two clearly named downloads:
+#   LiDAR-Scan-iPhone-vX.Y.Z.ipa       -> drag into Sideloader
+#   LiDAR-Scan-PC-Setup-vX.Y.Z.exe     -> one-click Windows install
 on:
   push:
     branches: [main]
-    paths: ['Sources/**', 'project.yml', '.github/workflows/build-ipa.yml']
+    paths: ['Sources/**', 'project.yml', 'pc/**', '.github/workflows/build-ipa.yml']
   workflow_dispatch:
 
 permissions:
   contents: write
 
 jobs:
-  build:
-    # Free Mac runners are often out of capacity; try two pools in parallel, first one wins.
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-15-intel, macos-14]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 25
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      v: ${{ steps.v.outputs.v }}
     steps:
       - uses: actions/checkout@v4
+      - id: v
+        run: |
+          V=$(grep -m1 'CFBundleShortVersionString' project.yml | sed -E 's/.*"([^"]+)".*/\1/')
+          echo "v=$V" >> "$GITHUB_OUTPUT"
+          echo "Version $V"
 
+  iphone:
+    needs: version
+    runs-on: macos-15-intel   # arm64 Mac runners are often out of capacity on the free tier
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
       - name: Install XcodeGen
         run: brew install xcodegen
-
       - name: Generate Xcode project
         run: xcodegen generate
-
       - name: Build for device (no code signing)
         run: |
           set -o pipefail
@@ -47,43 +49,89 @@ jobs:
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
             build | tee build.log | tail -n 40
-
       - name: Package IPA
         run: |
           APP=$(find build/Build/Products -maxdepth 2 -name "LidarScan.app" | head -n 1)
-          echo "Found app: $APP"
-          mkdir -p Payload
-          cp -R "$APP" Payload/
-          zip -qr LidarScan-unsigned.ipa Payload
-
-      # Releases don't count against the account's Actions artifact storage quota,
-      # so the IPA always lands somewhere downloadable.
-      - name: Publish IPA as a GitHub Release
-        if: github.event_name != 'pull_request'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          TAG="build-${{ github.run_number }}"
-          # The first runner to finish publishes; the other one skips.
-          if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
-            echo "Release $TAG already published by the other runner."; exit 0
-          fi
-          gh release create "$TAG" LidarScan-unsigned.ipa \
-            --target "${{ github.sha }}" \
-            --repo "${{ github.repository }}" \
-            --title "LidarScan build ${{ github.run_number }}" \
-            --notes "Unsigned IPA from commit ${{ github.sha }}. Install with Sideloadly." \
-            --latest
-
+          mkdir -p Payload && cp -R "$APP" Payload/
+          zip -qr "LiDAR-Scan-iPhone-v${{ needs.version.outputs.v }}.ipa" Payload
       - uses: actions/upload-artifact@v4
-        continue-on-error: true
         with:
-          name: LidarScan-unsigned-ipa-${{ matrix.os }}
-          path: LidarScan-unsigned.ipa
-
+          name: iphone
+          path: LiDAR-Scan-iPhone-v*.ipa
+          retention-days: 3
       - uses: actions/upload-artifact@v4
         if: failure()
-        continue-on-error: true
         with:
-          name: build-log-${{ matrix.os }}
+          name: iphone-build-log
           path: build.log
+          retention-days: 3
+
+  pc:
+    needs: version
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build LiDARScanPC.exe
+        shell: pwsh
+        run: |
+          python -m pip install --quiet pyinstaller zeroconf qrcode pillow
+          (Get-Content pc/receiver.py) -replace 'VERSION = "[^"]+"', 'VERSION = "${{ needs.version.outputs.v }}"' | Set-Content pc/receiver.py
+          pyinstaller --onefile --console --name LiDARScanPC --distpath dist `
+            --collect-submodules zeroconf --hidden-import qrcode.image.pil pc/receiver.py
+      - name: Smoke-test the built exe
+        shell: pwsh
+        run: |
+          $out = & dist/LiDARScanPC.exe --selftest 2>&1 | Out-String
+          Write-Host $out
+          if ($LASTEXITCODE -ne 0 -or $out -notmatch 'SELFTEST OK') { throw "receiver self-test failed" }
+      - name: Build installer
+        shell: pwsh
+        run: |
+          $iscc = Get-ChildItem "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" -ErrorAction SilentlyContinue
+          if (-not $iscc) { choco install innosetup -y --no-progress | Out-Null }
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" /DAppVersion=${{ needs.version.outputs.v }} pc/installer/LiDARScanPC.iss
+          Get-ChildItem dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pc
+          path: dist/LiDAR-Scan-PC-Setup-v*.exe
+          retention-days: 3
+
+  publish:
+    needs: [version, iphone, pc]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          merge-multiple: true
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          V: ${{ needs.version.outputs.v }}
+        run: |
+          ls -la out
+          TAG="v${V}-b${{ github.run_number }}"
+          cat > notes.md <<EOF
+          ## LiDAR Scan v${V}
+
+          | Download | What it is | How to install |
+          |---|---|---|
+          | **LiDAR-Scan-iPhone-v${V}.ipa** | The iPhone app | Drag it into Sideloader with the phone plugged in |
+          | **LiDAR-Scan-PC-Setup-v${V}.exe** | The PC app (receiver + RealityScan build) | Double-click it. No admin needed. Adds desktop icons |
+
+          The PC installer is unsigned, so Windows may say "Windows protected your PC". Click **More info**, then **Run anyway**.
+
+          Build ${{ github.run_number }}, commit ${{ github.sha }}.
+          EOF
+          sed -i 's/^          //' notes.md
+          gh release create "$TAG" out/* \
+            --repo "${{ github.repository }}" \
+            --target "${{ github.sha }}" \
+            --title "LiDAR Scan v${V}" \
+            --notes-file notes.md \
+            --latest

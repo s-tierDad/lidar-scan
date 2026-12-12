@@ -40,7 +40,7 @@ struct ScanDetailView: View {
                             .frame(maxWidth: .infinity).padding(.vertical, 14)
                     }
                     .buttonStyle(.borderedProminent)
-                    Text("Sends over Wi-Fi to the PC running **Start_Receiver.bat**, which builds the textured model in RealityScan automatically.")
+                    Text("Sends over Wi-Fi to the PC running **LiDAR Scan Receiver**, which builds the textured model in RealityScan automatically.")
                         .font(.footnote).foregroundStyle(.secondary)
                     if let z = zipURL {
                         ShareLink(item: z) {

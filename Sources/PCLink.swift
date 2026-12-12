@@ -66,7 +66,7 @@ final class PCLink: NSObject, ObservableObject, URLSessionTaskDelegate {
         // If nothing turns up, stop spinning and offer manual entry.
         DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak self] in
             guard let self = self, self.phase == .searching, self.found.isEmpty else { return }
-            self.phase = .failed("No PC found. On the PC, double-click Start_Receiver.bat, and make sure the phone and PC are on the same Wi-Fi. Or type the address it shows.")
+            self.phase = .failed("No PC found. On the PC, open LiDAR Scan Receiver, and make sure the phone and PC are on the same Wi-Fi. Or type the address it shows.")
         }
     }
 
