@@ -148,7 +148,7 @@ final class SignalMapController: NSObject, ObservableObject, ARSessionDelegate {
         samples.append(s)
         current = s
         let y = floorY ?? (s.p.y - 1.35)
-        let disc = ModelEntity(mesh: .generateCylinder(height: 0.01, radius: 0.28),
+        let disc = ModelEntity(mesh: .generatePlane(width: 0.5, depth: 0.5, cornerRadius: 0.25),   // round tile, iOS 13+
                                materials: [UnlitMaterial(color: UIColor(color(s)).withAlphaComponent(0.75))])
         disc.position = SIMD3(s.p.x, y + 0.01, s.p.z)
         root.addChild(disc)
