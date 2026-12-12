@@ -213,10 +213,13 @@ final class CoverageSurface {
             var i = 0
             while i + 2 < a.faces.count {
                 let t = (a.faces[i], a.faces[i + 1], a.faces[i + 2])
-                var c = [seenBy[key(a.pos[Int(t.0)])]?.count ?? 0, seenBy[key(a.pos[Int(t.1)])]?.count ?? 0, seenBy[key(a.pos[Int(t.2)])]?.count ?? 0]
+                let none: UInt8 = 0
+                var c: [UInt8] = [seenBy[key(a.pos[Int(t.0)])]?.count ?? none,
+                                  seenBy[key(a.pos[Int(t.1)])]?.count ?? none,
+                                  seenBy[key(a.pos[Int(t.2)])]?.count ?? none]
                 c.sort()
                 let m = c[1]                                   // median: fewer speckles than min/max
-                let b = m == 0 ? 0 : (m < Self.enough ? 1 : 2)
+                let b: Int = m == 0 ? 0 : (m < Self.enough ? 1 : 2)
                 buckets[b] += [t.0, t.1, t.2]
                 total += 1
                 if b == 2 { good += 1 }
