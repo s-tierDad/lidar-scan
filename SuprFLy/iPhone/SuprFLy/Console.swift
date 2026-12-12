@@ -54,7 +54,7 @@ final class Console: UIView {
         r.mode = mode.rawValue
         let d = down
         if mode == .mouse {
-            pointer.update(held:d.contains("track"),fine:d.contains("fine"))
+            pointer.update(held:!d.contains("track"),fine:d.contains("fine"))
             r.mouse = pointer.count
             if d.contains("mc1") {r.buttons |= 1}
             if d.contains("mc2") {r.buttons |= 2}
@@ -98,7 +98,7 @@ final class Console: UIView {
             constrain(&key); keys.append(key)
         }
         if portrait {
-            control("track","HOLD TO MOVE",0.5,0.40,286)
+            control("track","HOLD TO PAUSE",0.5,0.40,286)
             control("mc1","Left",0.20,0.76,133,86)
             control("mc3","Mid",0.5,0.76,76,86)
             control("mc2","Right",0.80,0.76,133,86)
@@ -150,7 +150,11 @@ final class Console: UIView {
             let token = ObjectIdentifier(t), p = t.location(in:self)
             guard let id = touches[token],let i = keys.firstIndex(where:{$0.id==id}) else {continue}
             var k = keys[i]
-            if editing && k.movable, let offset = start[token] {
+            if id=="track" && !editing,let old=start[token] {
+                let next=CGPoint(x:p.x-k.center.x,y:p.y-k.center.y)
+                pointer.swipe(next.x-old.x,next.y-old.y,fine:down.contains("fine"))
+                start[token]=next
+            } else if editing && k.movable, let offset = start[token] {
                 k.center = CGPoint(x:p.x-offset.x,y:p.y-offset.y);constrain(&k);keys[i] = k
             } else if ["LS","RS"].contains(id) {stick(k,p)}
         }
@@ -237,8 +241,8 @@ final class Console: UIView {
                 ring(p,r,slate,outline,2)
                 for i in 1...3 {ring(p,r*CGFloat(i)/4,.clear,active.withAlphaComponent(0.2))}
                 ring(p,14*s,pressed ? mint : ink,mint,2)
-                label(pressed ? "MOVING" : k.title,CGPoint(x:p.x,y:p.y+61*s),16*s,active,.bold)
-                label(pointer.calibrated ? "CALIBRATED TIP" : "ESTIMATED TIP",CGPoint(x:p.x,y:p.y-61*s),12*s,faded)
+                label(pressed ? "SWIPE TO MOVE" : k.title,CGPoint(x:p.x,y:p.y+61*s),16*s,active,.bold)
+                label(pressed ? "TRACKPAD" : "MOVE OR TILT",CGPoint(x:p.x,y:p.y-61*s),12*s,faded)
             } else {
                 let path = UIBezierPath(roundedRect:k.frame,cornerRadius:k.round ? r : min(17,k.size.height*0.36))
                 fill.setFill();path.fill();outline.setStroke();path.lineWidth = 1.2;path.stroke()

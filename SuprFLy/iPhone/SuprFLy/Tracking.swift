@@ -63,8 +63,46 @@ struct PivotFit {
     }
 }
 
+struct AirMotion {
+    static func step(_ rate: SIMD3<Double>,_ gravity: SIMD3<Double>,_ dt: Double)->SIMD3<Float> {
+        guard dt>0,dt<=0.075 else{return .zero}
+        func clean(_ x:Double)->Float {
+            guard x.isFinite,abs(x)>0.013 else{return 0}
+            return Float((x < 0 ? -1.0 : 1.0)*min(abs(x)-0.013,6)*dt*1220)
+        }
+        let yaw = rate.y*gravity.y + rate.z*gravity.z
+        return SIMD3(clean(yaw),clean(-rate.x),0)
+    }
+}
+
 final class Pointer: NSObject, ARSessionDelegate {
     private let session = ARSession()
+    private let air = CMMotionManager()
+    private var sampleTime=0.0
+    private var carry=SIMD3<Float>.zero
+    private var airReady=false
+    func swipe(_ dx:CGFloat,_ dy:CGFloat,fine:Bool) {
+        let factor:Float = gain * (fine ? 1.1 : 3.2)
+        accumulate(SIMD3(Float(dx)*factor,Float(dy)*factor,0))
+    }
+    private func accumulate(_ delta:SIMD3<Float>){
+        for i in 0..<3 where delta[i].isFinite {
+            carry[i]+=max(-480,min(480,delta[i]))
+            let whole=Int32(carry[i])
+            count[i]=count[i] &+ whole
+            carry[i]-=Float(whole)
+        }
+    }
+    private func rotate(_ active:Bool,_ fine:Bool){
+        guard let m=air.deviceMotion,CACurrentMediaTime()-m.timestamp<0.2 else{airReady=false;sampleTime=0;return}
+        airReady=true
+        let dt=m.timestamp-sampleTime
+        sampleTime=m.timestamp
+        guard active,!fitting else{return}
+        let v=m.rotationRate,g=m.gravity
+        let movement=AirMotion.step(SIMD3(v.x,v.y,v.z),SIMD3(g.x,g.y,g.z),dt)
+        accumulate(movement * (gain * (fine ? 0.3 : 1)))
+    }
     private var running = false
     private var previous: SIMD3<Float>?
     private var basis: simd_float3x3?
@@ -92,8 +130,12 @@ final class Pointer: NSObject, ARSessionDelegate {
         session.delegate = self
     }
     func start() {
-        guard ARWorldTrackingConfiguration.isSupported else { status = "AR unavailable"; return }
-        running = true
+        running=true;ready=false;sampleTime=0;lastFrame=0;lastUpdate=CACurrentMediaTime()
+        if air.isDeviceMotionAvailable && !air.isDeviceMotionActive {
+            air.deviceMotionUpdateInterval=1.0/120.0
+            air.startDeviceMotionUpdates(using:.xArbitraryZVertical)
+        }
+        guard ARWorldTrackingConfiguration.isSupported else { status="Gyro";return }
         if AVCaptureDevice.authorizationStatus(for:.video) == .notDetermined {
             AVCaptureDevice.requestAccess(for:.video) { [weak self] _ in
                 DispatchQueue.main.async { if self?.running == true { self?.start() } }
@@ -108,9 +150,9 @@ final class Pointer: NSObject, ARSessionDelegate {
         center()
     }
     func stop() {
-        running = false; pendingFit = false; session.pause(); center(); ready = false; began = nil; fit = PivotFit()
+        air.stopDeviceMotionUpdates();sampleTime=0;running = false; pendingFit = false; session.pause(); center(); ready = false; began = nil; fit = PivotFit()
     }
-    func center() { previous = nil; basis = nil; residue = .zero }
+    func center() { carry = .zero;sampleTime=0; previous = nil; basis = nil; residue = .zero }
     func calibrate() {
         fit = PivotFit(); pendingFit = true; began = nil; center()
     }
@@ -121,16 +163,20 @@ final class Pointer: NSObject, ARSessionDelegate {
     func sessionWasInterrupted(_ session: ARSession) { ready = false; center(); status = "Camera interrupted" }
     func sessionInterruptionEnded(_ session: ARSession) { if running { start() } }
     func update(held: Bool, fine: Bool) {
-        guard running, let f = session.currentFrame else { return }
+        guard running else{return}
+        rotate(held,fine)
+        let fallback = airReady ? "Gyro active" : "Swipe to move"
+        guard let f=session.currentFrame else {status=fallback;previous=nil;return}
         let now = CACurrentMediaTime()
         if !held { previous = nil; residue = .zero }
         guard f.timestamp != lastFrame else {
-            if now - lastUpdate > 0.25 { ready = false; previous = nil; status = "Tracking paused" }
+            if now - lastUpdate > 0.15 { ready = false; previous = nil; status=fallback }
             return
         }
+        if now-lastUpdate>0.15 {previous=nil}
         lastFrame = f.timestamp; lastUpdate = now
         guard case .normal = f.camera.trackingState else {
-            ready = false; center(); status = "Move slowly in good light"
+            ready=false;previous=nil;basis=nil;residue = .zero;status=fallback
             if began != nil { pendingFit = true }
             began = nil; fit = PivotFit(); return
         }
@@ -154,11 +200,11 @@ final class Pointer: NSObject, ARSessionDelegate {
             }
             return
         }
-        status = now < noteUntil ? note : (held ? "Tracking tip" : "Ready")
+        status = now < noteUntil ? note : (held ? "3D tip + gyro" : "Motion paused")
         // Portrait right = camera Y. Keep the vertical axis aligned with gravity.
-        if basis == nil {
+        if basis == nil || !held {
             var right = r.columns.1; right.y = 0
-            guard simd_length(right) > 0.2 else { status = "Hold phone upright"; return }
+            guard simd_length(right) > 0.2 else { status=fallback; return }
             right = simd_normalize(right)
             let up = SIMD3<Float>(0,1,0)
             basis = simd_float3x3(columns:(right,up,simd_cross(right,up)))

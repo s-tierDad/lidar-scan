@@ -22,6 +22,7 @@ jobs:
             sed -n '/^struct Report {/,/^}/p' SuprFLy/Link.swift
             sed -n '/^struct PairTarget {/,/^}/p' SuprFLy/Link.swift
             sed -n '/^struct PivotFit {/,/^}/p' SuprFLy/Tracking.swift
+            sed -n '/^struct AirMotion {/,/^}/p' SuprFLy/Tracking.swift
             cat Check.swift
           } > "$RUNNER_TEMP/SuprFLyCheck.swift"
           xcrun swift "$RUNNER_TEMP/SuprFLyCheck.swift"

@@ -151,11 +151,11 @@ final class FlightController: UIViewController, DataScannerViewControllerDelegat
     private func linkMenu() {
         var items:[(String,()->Void)] = [
             ("Bluetooth  /  Find PC",{[weak self] in self?.pad.link.bluetooth()}),
-            ("Scan Wi-Fi QR",{[weak self] in self?.scan()}),
+            ("Scan Bluetooth or Wi-Fi QR",{[weak self] in self?.scan()}),
             ("Enter session key",{[weak self] in self?.manual()})]
         if let n=pad.link.compare {items.insert(("Pair with "+n,{[weak self] in self?.pad.link.approve(n)}),at:0)}
         if pad.link.configured {items.append(("Disconnect",{[weak self] in self?.pad.link.disconnect()}))}
-        menu("SuprFLy 3  /  "+pad.link.status,pad.link.detail,items)
+        menu("SuprFLy 4  /  "+pad.link.status,pad.link.detail,items)
     }
     private func manual() {
         modal = true
