@@ -1,0 +1,38 @@
+name: Verify SuprFLy IPA
+on:
+  push:
+    branches: ['suprfly/ios-01']
+    paths: ['.github/workflows/suprfly-verify.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: SuprFLy-unsigned
+          run-id: 48949490699
+          github-token: ${{ github.token }}
+      - name: Verify archive and export the public device build for sideloading
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import base64, zipfile, hashlib, plistlib
+          path = Path("SuprFLy-unsigned.ipa")
+          b = path.read_bytes()
+          assert hashlib.sha256(b).hexdigest() == "78d3f05862743191d29365de7a9b70431605e50510b6f3c5fad8b84f272e32e0"
+          with zipfile.ZipFile(path) as z:
+              assert z.testzip() is None
+              p = plistlib.loads(z.read("Payload/SuprFLy.app/Info.plist"))
+              assert p["CFBundleIdentifier"] == "com.nomad.suprfly.pilot"
+              assert p["CFBundleSupportedPlatforms"] == ["iPhoneOS"]
+              assert z.read("Payload/SuprFLy.app/SuprFLy")[:4] == bytes.fromhex("cffaedfe")
+          print("Verified",len(b),"bytes",hashlib.sha256(b).hexdigest())
+          print("::group::Unsigned public IPA in numbered Base64 blocks")
+          for i in range(0,len(b),3000):
+              print("IPA-BLOCK",i,base64.b64encode(b[i:i+3000]).decode("ascii"))
+          print("::endgroup::")
+          PY

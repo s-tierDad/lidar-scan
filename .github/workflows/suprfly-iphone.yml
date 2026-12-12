@@ -2,6 +2,7 @@ name: SuprFLy iPhone
 on:
   push:
     branches: ['suprfly/ios-01']
+    paths: ['SuprFLy/iPhone/**', '.github/workflows/suprfly-iphone.yml']
 permissions:
   contents: read
 jobs:
