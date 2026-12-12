@@ -52,3 +52,10 @@ precondition(dst.ack(ack,after:0,sent:1)==1)
 precondition(dst.ack(ack,after:1,sent:1)==nil)
 precondition(dst.ack(ack,after:0,sent:0)==nil)
 print("PASS: Windows QR decode, BLE key, authenticated Wi-Fi challenge and receipts")
+
+let phone=PairTarget.parse("S3wKgBKsr-ASNFZ4mrze8BI0VniavN7w")!
+precondition(phone.listen && phone.ip==dst.ip && phone.code==dst.code && !dst.listen)
+precondition(phone.digits=="627510")
+precondition(hex(Array(phone.answer(ping)!))=="53464132010203040506070807866cbe82ff8e109df1c10da03b6e98")
+precondition(phone.answer(ack)==nil)
+print("PASS: Bluetooth comparison, PC-initiated TCP pairing and challenge")

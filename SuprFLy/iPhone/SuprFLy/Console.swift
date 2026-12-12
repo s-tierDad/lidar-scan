@@ -23,7 +23,7 @@ private struct Key {
 
 final class Console: UIView {
     let gyro = Gyro(), pointer = Pointer(), link = Link()
-    var mode: Mode = .pad
+    var mode: Mode = .mouse
     var editing = false
     var haptics = true
     var action: ((String) -> Void)?
@@ -193,9 +193,9 @@ final class Console: UIView {
         }
         if mode == .mouse {
             label("SuprFLy",CGPoint(x:area.minX+47,y:area.minY+20),20,mint,.black)
-            label(pointer.status,CGPoint(x:cx,y:field.minY+field.height*0.085),18*s,.white)
+            label(link.hint ?? pointer.status,CGPoint(x:cx,y:field.minY+field.height*0.085),18*s,.white)
         } else {
-            label("SuprFLy",CGPoint(x:cx,y:field.minY+field.height*0.12),23*s,active,.black)
+            label(link.hint ?? "SuprFLy",CGPoint(x:cx,y:field.minY+field.height*0.12),link.hint==nil ? 23*s : 12*s,active,.black)
             let p = CGPoint(x:cx,y:cy-24*s)
             if editing {
                 label("DRAG",p,18*s,amber)
