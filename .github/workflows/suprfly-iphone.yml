@@ -20,6 +20,7 @@ jobs:
           {
             printf 'import Foundation\nimport simd\nimport CryptoKit\n'
             sed -n '/^struct Report {/,/^}/p' SuprFLy/Link.swift
+            sed -n '/^struct PairTarget {/,/^}/p' SuprFLy/Link.swift
             sed -n '/^struct PivotFit {/,/^}/p' SuprFLy/Tracking.swift
             cat Check.swift
           } > "$RUNNER_TEMP/SuprFLyCheck.swift"

@@ -39,3 +39,16 @@ for i in 0..<300 {
 precondition(simd_length(fit.estimate()! - offset) < 0.0001)
 precondition(flat.estimate() == nil)
 print("PASS: frame layout, HMAC, rollover, pivot, degenerate calibration")
+
+let dst=PairTarget.parse("S2wKgBKsr-ASNFZ4mrze8BI0VniavN7w")!
+precondition(dst.ip=="192.168.1.42" && dst.port==51966 && dst.code=="0123456789ABCDEF0123456789ABCDEF")
+precondition(PairTarget.parse(dst.code)?.ip==nil)
+precondition(PairTarget.parse("S2wKgBKsr-ASNFZ4mrze8BI0VniavN7x")==nil)
+let ping=dst.signed(Data("SFP2".utf8)+Data([1,2,3,4,5,6,7,8]))
+precondition(hex(Array(ping))=="5346503201020304050607081d4d2be8a94085e1e9b569ec8b8b390d")
+let ack=dst.signed(Data("SFR2".utf8)+Data([1,0,0]))
+precondition(hex(Array(ack))=="534652320100001efb3893c873026d5524762262839efb")
+precondition(dst.ack(ack,after:0,sent:1)==1)
+precondition(dst.ack(ack,after:1,sent:1)==nil)
+precondition(dst.ack(ack,after:0,sent:0)==nil)
+print("PASS: Windows QR decode, BLE key, authenticated Wi-Fi challenge and receipts")

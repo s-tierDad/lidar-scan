@@ -153,22 +153,22 @@ final class FlightController: UIViewController, DataScannerViewControllerDelegat
             ("Scan receiver QR",{[weak self] in self?.scan()}),
             ("Enter session key",{[weak self] in self?.manual()})]
         if pad.link.configured {items.append(("Disconnect",{[weak self] in self?.pad.link.disconnect()}))}
-        menu("Link Windows PC","Open SuprFLy.exe on your PC. Scan only your own session key. Check the preview on Windows, then enable controls.",items)
+        menu("SuprFLy 2  /  "+pad.link.status,pad.link.detail,items)
     }
     private func manual() {
         modal = true
-        let dialog = UIAlertController(title:"Session key",message:"Enter both lines from Windows.",preferredStyle:.alert)
-        dialog.addTextField{ $0.autocapitalizationType = .allCharacters; $0.autocorrectionType = .no; $0.placeholder = "32 hexadecimal characters" }
+        let dialog = UIAlertController(title:"Session key",message:"Enter both lines from Windows. Preserve upper and lower case.",preferredStyle:.alert)
+        dialog.addTextField{ $0.autocapitalizationType = .none; $0.autocorrectionType = .no; $0.placeholder = "32 characters" }
         dialog.addAction(UIAlertAction(title:"Cancel",style:.cancel){ [weak self] _ in self?.modal = false; self?.start() })
         dialog.addAction(UIAlertAction(title:"Link",style:.default){ [weak self, weak dialog] _ in
-            let key = (dialog?.textFields?.first?.text ?? "").filter{!$0.isWhitespace}.uppercased()
+            let key = (dialog?.textFields?.first?.text ?? "").filter{!$0.isWhitespace}
             guard let self else {return}
             if self.valid(key) { self.pad.link.pair(key);self.modal = false;self.start() }
             else {DispatchQueue.main.asyncAfter(deadline:.now()+0.4){self.manual()}}
         })
         present(dialog,animated:true)
     }
-    private func valid(_ s:String) -> Bool { s.utf8.count == 32 && s.allSatisfy{$0.isHexDigit} }
+    private func valid(_ s:String) -> Bool { PairTarget.parse(s) != nil }
     private func scan() {
         modal = true
         if AVCaptureDevice.authorizationStatus(for:.video) == .notDetermined {
@@ -203,7 +203,7 @@ final class FlightController: UIViewController, DataScannerViewControllerDelegat
         guard scanning else {return}
         for item in addedItems {
             if case .barcode(let code) = item, let value = code.payloadStringValue,valid(value) {
-                pad.link.pair(value.uppercased());cancelScan();return
+                pad.link.pair(value);cancelScan();return
             }
         }
     }

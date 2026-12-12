@@ -11,6 +11,7 @@
 <key>CFBundleShortVersionString</key><string>$(MARKETING_VERSION)</string>
 <key>CFBundleVersion</key><string>$(CURRENT_PROJECT_VERSION)</string>
 <key>LSRequiresIPhoneOS</key><true/>
+<key>NSLocalNetworkUsageDescription</key><string>Send authenticated controls to the Windows PC you selected by scanning its Wi-Fi code.</string>
 <key>NSBluetoothAlwaysUsageDescription</key><string>Send your controls to the SuprFLy receiver on your Windows PC over Bluetooth LE.</string>
 <key>NSCameraUsageDescription</key><string>Scan your PC pairing code and track the top of the phone in 3D Mouse. Images stay on the phone.</string>
 <key>NSMotionUsageDescription</key><string>Use phone motion for gyro aiming, steering and 3D mouse tracking.</string>
