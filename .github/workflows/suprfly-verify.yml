@@ -14,7 +14,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: SuprFLy-unsigned
-          run-id: 48979928389
+          run-id: 48980375873
           github-token: ${{ github.token }}
       - name: Verify archive and export the public device build for sideloading
         run: |
@@ -23,7 +23,7 @@ jobs:
           import base64, zipfile, hashlib, plistlib
           path = Path("SuprFLy-unsigned.ipa")
           b = path.read_bytes()
-          assert hashlib.sha256(b).hexdigest() == "2f12522fddc0c402696e080d1f5720f42fe333c0e13733293272b3ed83ad6abb"
+          assert hashlib.sha256(b).hexdigest() == "b638b217420ef0ab98d77aaae5f844b6090057b77750dc46a86807b61ceb9b42"
           with zipfile.ZipFile(path) as z:
               assert z.testzip() is None
               p = plistlib.loads(z.read("Payload/SuprFLy.app/Info.plist"))
