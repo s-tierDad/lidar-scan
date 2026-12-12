@@ -64,6 +64,8 @@ struct PivotFit {
 }
 
 struct AirMotion {
+    static func intentional(_ x: Double,_ y: Double)->Bool { x*x+y*y >= 144 }
+
     static func step(_ rate: SIMD3<Double>,_ gravity: SIMD3<Double>,_ dt: Double)->SIMD3<Float> {
         guard dt>0,dt<=0.075 else{return .zero}
         func clean(_ x:Double)->Float {
@@ -90,6 +92,13 @@ final class Pointer: NSObject, ARSessionDelegate {
     private var sampleTime=0.0
     private var carry=SIMD3<Float>.zero
     private var airReady=false
+    private var lastGood=0.0
+    private var resumeAfter=0.0
+    private var smooth=SIMD3<Float>.zero
+    func clutch(_ down:Bool){
+        previous=nil;carry = .zero;residue = .zero;smooth = .zero;sampleTime=0
+        resumeAfter=CACurrentMediaTime()+(down ? 0 : 0.095)
+    }
     func swipe(_ dx:CGFloat,_ dy:CGFloat,fine:Bool) {
         let factor:Float = gain * (fine ? 1.1 : 3.2)
         accumulate(SIMD3(Float(dx)*factor,Float(dy)*factor,0))
@@ -103,14 +112,24 @@ final class Pointer: NSObject, ARSessionDelegate {
         }
     }
     private func rotate(_ active:Bool,_ fine:Bool){
-        guard let m=air.deviceMotion,CACurrentMediaTime()-m.timestamp<0.2 else{airReady=false;sampleTime=0;return}
-        airReady=true
+        guard let m=air.deviceMotion,CACurrentMediaTime()-m.timestamp<0.2 else{airReady=false;sampleTime=0;smooth = .zero
+            if running && air.isDeviceMotionAvailable && CACurrentMediaTime()-lastGood>1.2 {
+                lastGood=CACurrentMediaTime()
+                air.stopDeviceMotionUpdates()
+                air.startDeviceMotionUpdates(using:.xArbitraryZVertical)
+            }
+            return}
+        airReady=true;lastGood=CACurrentMediaTime()
         let dt=m.timestamp-sampleTime
         sampleTime=m.timestamp
-        guard active,!fitting else{return}
+        guard active,!fitting else{smooth = .zero;return}
+        guard dt>0 && dt<=0.075 else{return}
         let v=m.rotationRate,g=m.gravity
         let movement=AirMotion.step(SIMD3(v.x,v.y,v.z),SIMD3(g.x,g.y,g.z),dt)
-        accumulate(movement * (gain * (fine ? 0.3 : 1)))
+        let weight=min(Float(0.94),0.42+simd_length(movement)*0.025)
+        smooth += (movement-smooth)*weight
+        if movement == .zero {smooth = .zero}
+        accumulate(smooth * (gain * (fine ? 0.3 : 1)))
     }
     private var running = false
     private var previous: SIMD3<Float>?
@@ -139,7 +158,7 @@ final class Pointer: NSObject, ARSessionDelegate {
 
     }
     func start() {
-        running=true;ready=false;sampleTime=0;lastFrame=0;lastUpdate=CACurrentMediaTime()
+        running=true;lastGood=CACurrentMediaTime();ready=false;sampleTime=0;lastFrame=0;lastUpdate=CACurrentMediaTime()
         if air.isDeviceMotionAvailable && !air.isDeviceMotionActive {
             air.deviceMotionUpdateInterval=1.0/60.0
             air.startDeviceMotionUpdates(using:.xArbitraryZVertical)
@@ -164,7 +183,7 @@ final class Pointer: NSObject, ARSessionDelegate {
     func stop() {
         air.stopDeviceMotionUpdates();sampleTime=0;running = false; releaseCamera()
     }
-    func center() { carry = .zero;sampleTime=0; previous = nil; basis = nil; residue = .zero }
+    func center() { smooth = .zero;carry = .zero;sampleTime=0; previous = nil; basis = nil; residue = .zero }
     func calibrate() {
         guard precision,camera != nil else {return}
         fit = PivotFit(); pendingFit = true; began = nil; center()
@@ -177,14 +196,15 @@ final class Pointer: NSObject, ARSessionDelegate {
     func sessionInterruptionEnded(_ session: ARSession) { if running && precision && camera===session { start() } }
     func update(held: Bool, fine: Bool) {
         guard running else{return}
-        rotate(held,fine)
+        let moving = held && CACurrentMediaTime()>=resumeAfter
+        rotate(moving,fine)
         let fallback = airReady ? "Gyro active" : "Swipe to move"
         guard precision,let f=camera?.currentFrame else {
             status = !held ? "Motion paused" : !airReady ? "Swipe to move" : precision ? "Gyro active · Camera idle" : "Gyro only · Camera off"
             previous=nil;return
         }
         let now = CACurrentMediaTime()
-        if !held { previous = nil; residue = .zero }
+        if !moving { previous = nil; residue = .zero }
         guard f.timestamp != lastFrame else {
             if now - lastUpdate > 0.15 { ready = false; previous = nil; status=fallback;pendingFit=false;began=nil }
             return
@@ -225,7 +245,7 @@ final class Pointer: NSObject, ARSessionDelegate {
             let up = SIMD3<Float>(0,1,0)
             basis = simd_float3x3(columns:(right,up,simd_cross(right,up)))
         }
-        guard held, let axes = basis else { return }
+        guard moving, let axes = basis else { return }
         let p = r * tip + t
         defer { previous = p }
         guard let old = previous else { return }

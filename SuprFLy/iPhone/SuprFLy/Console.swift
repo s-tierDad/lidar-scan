@@ -30,6 +30,7 @@ final class Console: UIView {
     var onInput: (() -> Void)?
     private let impact = UIImpactFeedbackGenerator(style:.rigid)
     private var keys = [Key]()
+    private var swiping=false
     private var touches = [ObjectIdentifier:String]()
     private var start = [ObjectIdentifier:CGPoint]()
     private var axes = [String:SIMD2<Double>]()
@@ -46,7 +47,7 @@ final class Console: UIView {
         impact.prepare()
     }
     required init?(coder:NSCoder) { fatalError() }
-    func releaseAll() { touches.removeAll(); start.removeAll(); axes.removeAll(); setNeedsDisplay() }
+    func releaseAll() { if down.contains("track"){pointer.clutch(false)};swiping=false;touches.removeAll(); start.removeAll(); axes.removeAll(); setNeedsDisplay() }
     func reset() { UserDefaults.standard.removeObject(forKey: layoutName); releaseAll(); setNeedsLayout() }
     func sample() -> Report {
         var r = Report()
@@ -134,12 +135,13 @@ final class Console: UIView {
                 if key.round {return hypot(p.x-key.center.x,p.y-key.center.y) <= key.size.width/2 + 2}
                 return key.frame.insetBy(dx:-1,dy:-2).contains(p)
             }) else { continue }
-            if haptics {impact.impactOccurred(intensity:0.72);impact.prepare()}
+            if haptics && k.id != "track" {impact.impactOccurred(intensity:0.72);impact.prepare()}
             if !k.movable && (k.id.hasPrefix("mode") || ["options","link","edit"].contains(k.id)) {
                 action?(k.id);return
             }
             if down.contains(k.id) {continue}
             if !editing && k.id == "center" { pointer.center(); gyro.center(); continue }
+            if k.id=="track"{swiping=false;pointer.clutch(true)}
             touches[token] = k.id;start[token] = CGPoint(x:p.x-k.center.x,y:p.y-k.center.y)
             if !editing && ["LS","RS"].contains(k.id) {stick(k,p)}
         }
@@ -152,7 +154,10 @@ final class Console: UIView {
             var k = keys[i]
             if id=="track" && !editing,let old=start[token] {
                 let next=CGPoint(x:p.x-k.center.x,y:p.y-k.center.y)
-                pointer.swipe(next.x-old.x,next.y-old.y,fine:down.contains("fine"))
+                if !swiping {
+                    guard AirMotion.intentional(Double(next.x-old.x),Double(next.y-old.y)) else {continue}
+                    swiping=true
+                }else{pointer.swipe(next.x-old.x,next.y-old.y,fine:down.contains("fine"))}
                 start[token]=next
             } else if editing && k.movable, let offset = start[token] {
                 k.center = CGPoint(x:p.x-offset.x,y:p.y-offset.y);constrain(&k);keys[i] = k
@@ -163,7 +168,7 @@ final class Console: UIView {
     private func finish(_ set:Set<UITouch>) {
         for t in set {
             let token = ObjectIdentifier(t)
-            if let id = touches.removeValue(forKey:token) {axes[id] = nil}
+            if let id = touches.removeValue(forKey:token) {axes[id] = nil;if id=="track"{swiping=false;pointer.clutch(false)}}
             start[token] = nil
         }
         if editing {
@@ -242,7 +247,7 @@ final class Console: UIView {
                 for i in 1...3 {ring(p,r*CGFloat(i)/4,.clear,active.withAlphaComponent(0.2))}
                 ring(p,14*s,pressed ? mint : ink,mint,2)
                 label(pressed ? "SWIPE TO MOVE" : k.title,CGPoint(x:p.x,y:p.y+61*s),16*s,active,.bold)
-                label(pressed ? "TRACKPAD" : (pointer.precision ? "MOVE OR TILT" : "TURN OR TILT"),CGPoint(x:p.x,y:p.y-61*s),12*s,faded)
+                label(pressed ? (swiping ? "TRACKPAD" : "PAUSED") : (pointer.precision ? "MOVE OR TILT" : "TURN OR TILT"),CGPoint(x:p.x,y:p.y-61*s),12*s,faded)
             } else {
                 let path = UIBezierPath(roundedRect:k.frame,cornerRadius:k.round ? r : min(17,k.size.height*0.36))
                 fill.setFill();path.fill();outline.setStroke();path.lineWidth = 1.2;path.stroke()
