@@ -1,0 +1,91 @@
+name: Daily safeguard for expiring Actions artifacts
+on:
+  schedule:
+    - cron: "23 */6 * * *"
+  push:
+    branches: [main]
+    paths: [.github/workflows/daily-artifact-vault.yml]
+  workflow_dispatch:
+  workflow_run:
+    workflows: ["Release (iPhone app + PC app)"]
+    branches: [main]
+    types: [completed]
+permissions:
+  actions: read
+  contents: read
+concurrency:
+  group: guardian-private-artifact-vault
+  cancel-in-progress: false
+jobs:
+  preserve:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      SOURCE_TOKEN: ${{ github.token }}
+      VAULT_TOKEN: ${{ secrets.GUARDIAN_VAULT_TOKEN }}
+      VAULT_REPO: ${{ secrets.GUARDIAN_VAULT_REPO }}
+    steps:
+      - name: Preserve and independently verify original ZIP archives in a private repository
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "$VAULT_TOKEN" || -z "$VAULT_REPO" ]]; then
+            echo "::error::Private vault credentials not configured: GUARDIAN_VAULT_TOKEN and GUARDIAN_VAULT_REPO are required. No public release will be created."
+            exit 1
+          fi
+          if [[ "$VAULT_REPO" == "$GITHUB_REPOSITORY" ]]; then
+            echo "::error::A separate private destination is required."
+            exit 1
+          fi
+          private=$(GH_TOKEN="$VAULT_TOKEN" gh api "repos/$VAULT_REPO" --jq '.private')
+          if [[ "$private" != true ]]; then
+            echo "::error::Destination is not private. Refusing to upload."
+            exit 1
+          fi
+          tag="lidar-scan-actions-vault-$(date -u +%Y-%m)"
+          if ! GH_TOKEN="$VAULT_TOKEN" gh release view "$tag" --repo "$VAULT_REPO" >/dev/null 2>&1; then
+            GH_TOKEN="$VAULT_TOKEN" gh release create "$tag" --repo "$VAULT_REPO" --title "LiDAR Scan original Actions artifacts $(date -u +%Y-%m)" --notes "Private original artifact ZIP archives, named by original ID, with SHA-256 and byte-length verification." --latest=false
+          fi
+          rid=$(GH_TOKEN="$VAULT_TOKEN" gh api "repos/$VAULT_REPO/releases/tags/$tag" --jq '.id')
+          GH_TOKEN="$SOURCE_TOKEN" gh api --paginate "repos/$GITHUB_REPOSITORY/actions/artifacts?per_page=100" | jq -s '[.[] | .artifacts[] | select(.expired == false)] | unique_by(.id) | sort_by(.expires_at)' > source.json
+          GH_TOKEN="$VAULT_TOKEN" gh api --paginate "repos/$VAULT_REPO/releases/$rid/assets?per_page=100" | jq -s 'add // []' > assets.json
+          mkdir -p archive
+          : > inventory.jsonl
+          while IFS= read -r item; do
+            id=$(jq -r '.id' <<< "$item")
+            name=$(jq -r '.name' <<< "$item")
+            expected=$(jq -r '.digest // ""' <<< "$item")
+            size=$(jq -r '.size_in_bytes' <<< "$item")
+            safe=$(printf '%s' "$name" | tr -cd 'A-Za-z0-9._-' | cut -c1-65)
+            file="artifact_${id}_${safe}.zip"
+            path="archive/$file"
+            matches=$(jq -c --arg prefix "artifact_${id}_" '[.[] | select(.name | startswith($prefix))]' assets.json)
+            count=$(jq 'length' <<< "$matches")
+            if [[ "$count" -gt 1 ]]; then
+              echo "::error::Duplicate original artifact ID $id in vault."
+              exit 1
+            fi
+            if [[ "$count" -eq 0 || -z "$expected" ]]; then
+              curl -fLsS --retry 3 --retry-all-errors --connect-timeout 30 -H "Authorization: Bearer $SOURCE_TOKEN" -H "Accept: application/vnd.github+json" "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" -o "$path"
+              unzip -tq "$path" >/dev/null
+              actual="sha256:$(sha256sum "$path" | cut -d' ' -f1)"
+              [[ "$(stat -c %s "$path")" == "$size" ]]
+              [[ -z "$expected" || "$expected" == "$actual" ]]
+              expected="$actual"
+            fi
+            if [[ "$count" -eq 0 ]]; then
+              GH_TOKEN="$VAULT_TOKEN" gh release upload "$tag" "$path" --repo "$VAULT_REPO"
+              GH_TOKEN="$VAULT_TOKEN" gh api --paginate "repos/$VAULT_REPO/releases/$rid/assets?per_page=100" | jq -s 'add // []' > assets.json
+              matches=$(jq -c --arg prefix "artifact_${id}_" '[.[] | select(.name | startswith($prefix))]' assets.json)
+            fi
+            if ! jq -e --arg file "$file" --arg digest "$expected" --argjson size "$size" 'length == 1 and (.[0] | .name == $file and .state == "uploaded" and .digest == $digest and .size == $size)' <<< "$matches" >/dev/null; then
+              echo "::error::Integrity or uniqueness mismatch for artifact $id."
+              exit 1
+            fi
+            jq -cn --argjson id "$id" --arg source "$GITHUB_REPOSITORY" --arg original_name "$name" --arg file "$file" --arg digest "$expected" --argjson size "$size" --arg expiry "$(jq -r '.expires_at' <<< "$item")" '{source_repository:$source,artifact_id:$id,original_name:$original_name,release_asset:$file,sha256:$digest,bytes:$size,original_expiry:$expiry,integrity_verified:true}' >> inventory.jsonl
+            rm -f "$path"
+          done < <(jq -c '.[]' source.json)
+          inventory="inventory-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.json"
+          jq -s '.' inventory.jsonl > "$inventory"
+          GH_TOKEN="$VAULT_TOKEN" gh release upload "$tag" "$inventory" --repo "$VAULT_REPO"
+          echo "Verified $(jq length "$inventory") original artifact archives."
