@@ -26,8 +26,8 @@ targets:
       path: Sources/Info.plist
       properties:
         CFBundleDisplayName: LiDAR Scan
-        CFBundleShortVersionString: "3.4.0"
-        CFBundleVersion: "34"
+        CFBundleShortVersionString: "3.5.0"
+        CFBundleVersion: "35"
         CFBundleName: LidarScan
         UILaunchScreen: {}
         NSCameraUsageDescription: The camera and LiDAR scanner are used to capture a 3D scan of your surroundings.

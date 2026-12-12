@@ -7,6 +7,7 @@ struct ContentView: View {
     @State private var path: [ScanEntry] = []
     @State private var showVision = false
     @State private var showMeasure = false
+    @State private var showWiFi = false
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -31,6 +32,13 @@ struct ContentView: View {
                     }
                     .buttonStyle(.plain)
                     .fullScreenCover(isPresented: $showMeasure) { MeasureScreen { showMeasure = false } }
+
+                    Button { showWiFi = true } label: {
+                        ToolCard(symbol: "wifi", title: "Wi-Fi", subtitle: "Signal map · nearby networks · through-wall motion (ESP32)",
+                                 colors: [.cyan, .blue])
+                    }
+                    .buttonStyle(.plain)
+                    .fullScreenCover(isPresented: $showWiFi) { WiFiScreen { showWiFi = false } }
 
                     TipsCard()
 

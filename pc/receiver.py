@@ -34,7 +34,7 @@ _appdata = Path(os.environ.get("APPDATA") or (Path.home() / ".config")) / "LiDAR
 DATA = _appdata if FROZEN else HERE
 DATA.mkdir(parents=True, exist_ok=True)
 CONFIG = DATA / "receiver_config.json"
-VERSION = "3.0.0"
+VERSION = "3.5.0"
 SERVICE = "_lidarscan._tcp.local."
 
 
@@ -142,6 +142,32 @@ class Handler(BaseHTTPRequestHandler):
         path = urlparse(self.path).path
         if path == "/ping":
             self._json(200, {"ok": True, "name": State.name, "pin_ok": self._pin_ok(), "version": VERSION})
+        elif path == "/wifi/networks":
+            if not self._pin_ok():
+                return self._json(403, {"ok": False, "error": "wrong PIN"})
+            nets = parse_networks(_netsh(["show", "networks", "mode=bssid"]))
+            me = parse_interface(_netsh(["show", "interfaces"]))
+            self._json(200, {"ok": True, "pc": State.name, "networks": nets, "pc_link": me,
+                             "supported": os.name == "nt"})
+        elif path == "/speed":
+            # download test for the phone's Signal Map: sends n bytes as fast as the link allows
+            if not self._pin_ok():
+                return self._json(403, {"ok": False, "error": "wrong PIN"})
+            try:
+                n = max(1, min(int(parse_qs(urlparse(self.path).query).get("n", ["262144"])[0]), 8 << 20))
+            except ValueError:
+                n = 262144
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Length", str(n))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            block = os.urandom(65536)            # random so nothing on the path can compress it
+            sent = 0
+            while sent < n:
+                k = min(len(block), n - sent)
+                self.wfile.write(block[:k])
+                sent += k
         else:
             self._json(404, {"ok": False, "error": "not found"})
 
@@ -255,6 +281,63 @@ def advertise(ip: str):
     return zc, info
 
 
+# ---------- Wi-Fi tools (Windows "netsh"; returns empty lists elsewhere) ----------
+
+def _netsh(args: list[str]) -> str:
+    if os.name != "nt":
+        return ""
+    try:
+        r = subprocess.run(["netsh", "wlan", *args], capture_output=True, text=True, timeout=12,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        return r.stdout
+    except Exception:
+        return ""
+
+
+def parse_networks(text: str) -> list[dict]:
+    """Parses `netsh wlan show networks mode=bssid` into one row per access point (BSSID)."""
+    nets, ssid, auth, ap = [], "", "", None
+    for raw in text.splitlines():
+        line = raw.strip()
+        if ":" not in line:
+            continue
+        key, val = [x.strip() for x in line.split(":", 1)]
+        k = key.lower()
+        if re.match(r"^ssid \d+$", k):
+            ssid, auth, ap = val, "", None
+        elif k.startswith("authentication"):
+            auth = val
+        elif re.match(r"^bssid \d+$", k):
+            ap = {"ssid": ssid or "(hidden)", "bssid": val, "auth": auth, "signal": 0, "channel": 0, "band": "", "radio": ""}
+            nets.append(ap)
+        elif ap is not None:
+            if k.startswith("signal"):
+                m = re.search(r"(\d+)", val)
+                ap["signal"] = int(m.group(1)) if m else 0
+            elif k.startswith("channel") and "utilization" not in k:
+                m = re.search(r"(\d+)", val)
+                ap["channel"] = int(m.group(1)) if m else 0
+            elif k.startswith("band"):
+                ap["band"] = val
+            elif k.startswith("radio type"):
+                ap["radio"] = val
+    for ap in nets:
+        if not ap["band"]:
+            ap["band"] = "2.4 GHz" if 0 < ap["channel"] <= 14 else ("5 GHz" if ap["channel"] else "")
+    return sorted(nets, key=lambda a: -a["signal"])
+
+
+def parse_interface(text: str) -> dict:
+    out = {}
+    for raw in text.splitlines():
+        if ":" in raw:
+            k, v = [x.strip() for x in raw.split(":", 1)]
+            kl = k.lower()
+            if kl in ("ssid", "signal", "channel", "band", "radio type", "receive rate (mbps)", "transmit rate (mbps)", "state"):
+                out[kl] = v
+    return out
+
+
 def pairing_url(ip: str) -> str:
     return f"lidarscan://pair?u={quote(f'http://{ip}:{PORT}', safe='')}&p={State.cfg['pin']}&n={quote(State.name, safe='')}"
 
@@ -311,6 +394,33 @@ def selftest() -> int:
         raise AssertionError("wrong PIN was accepted")
     except urllib.error.HTTPError as e:
         assert e.code == 403
+    sp = urllib.request.urlopen(urllib.request.Request(base + "/speed?n=300000", headers={"X-Pin": "123456"})).read()
+    assert len(sp) == 300000, len(sp)
+    sample = """
+SSID 1 : RigNet
+    Network type            : Infrastructure
+    Authentication          : WPA2-Personal
+    Encryption              : CCMP
+    BSSID 1                 : aa:bb:cc:dd:ee:01
+         Signal             : 86%
+         Radio type         : 802.11ax
+         Band               : 5 GHz
+         Channel            : 36
+    BSSID 2                 : aa:bb:cc:dd:ee:02
+         Signal             : 40%
+         Radio type         : 802.11n
+         Channel            : 6
+SSID 2 :
+    Authentication          : Open
+    BSSID 1                 : 11:22:33:44:55:66
+         Signal             : 22%
+         Channel            : 11
+"""
+    nets = parse_networks(sample)
+    assert [n["signal"] for n in nets] == [86, 40, 22], nets
+    assert nets[0]["band"] == "5 GHz" and nets[1]["band"] == "2.4 GHz" and nets[2]["ssid"] == "(hidden)", nets
+    wn = json.loads(urllib.request.urlopen(urllib.request.Request(base + "/wifi/networks", headers={"X-Pin": "123456"})).read())
+    assert wn["ok"] and isinstance(wn["networks"], list)
     dbg = urllib.request.Request(base + "/debug/stats?scan=T1", data=b'{"photos": 3, "surface": 0.5}', method="POST",
                                  headers={"X-Pin": "123456", "Content-Type": "application/json"})
     assert json.loads(urllib.request.urlopen(dbg).read())["ok"]
