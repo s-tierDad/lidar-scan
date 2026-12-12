@@ -14,7 +14,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: SuprFLy-unsigned
-          run-id: 48954421389
+          run-id: 48956058290
           github-token: ${{ github.token }}
       - name: Verify archive and export the public device build for sideloading
         run: |
@@ -23,12 +23,12 @@ jobs:
           import base64, zipfile, hashlib, plistlib
           path = Path("SuprFLy-unsigned.ipa")
           b = path.read_bytes()
-          assert hashlib.sha256(b).hexdigest() == "133a28e6f1672416ad2acda8d661068f8c9dd427ad1f61ab48e958a230d4f4fd"
+          assert hashlib.sha256(b).hexdigest() == "f3f039e7e55c6a1ed87e727c65bcd6dded4d4cdbe7fc9f1687a529ac7b3c8df7"
           with zipfile.ZipFile(path) as z:
               assert z.testzip() is None
               p = plistlib.loads(z.read("Payload/SuprFLy.app/Info.plist"))
               assert p["CFBundleIdentifier"] == "com.nomad.suprfly.pilot"
-              assert p["CFBundleShortVersionString"]=="2.0.0" and p["NSLocalNetworkUsageDescription"]
+              assert p["CFBundleShortVersionString"]=="3.0.0" and p["NSLocalNetworkUsageDescription"]
               assert p["CFBundleSupportedPlatforms"] == ["iPhoneOS"]
               assert z.read("Payload/SuprFLy.app/SuprFLy")[:4] == bytes.fromhex("cffaedfe")
           print("Verified",len(b),"bytes",hashlib.sha256(b).hexdigest())
