@@ -242,7 +242,7 @@ final class Console: UIView {
                 for i in 1...3 {ring(p,r*CGFloat(i)/4,.clear,active.withAlphaComponent(0.2))}
                 ring(p,14*s,pressed ? mint : ink,mint,2)
                 label(pressed ? "SWIPE TO MOVE" : k.title,CGPoint(x:p.x,y:p.y+61*s),16*s,active,.bold)
-                label(pressed ? "TRACKPAD" : "MOVE OR TILT",CGPoint(x:p.x,y:p.y-61*s),12*s,faded)
+                label(pressed ? "TRACKPAD" : (pointer.precision ? "MOVE OR TILT" : "TURN OR TILT"),CGPoint(x:p.x,y:p.y-61*s),12*s,faded)
             } else {
                 let path = UIBezierPath(roundedRect:k.frame,cornerRadius:k.round ? r : min(17,k.size.height*0.36))
                 fill.setFill();path.fill();outline.setStroke();path.lineWidth = 1.2;path.stroke()

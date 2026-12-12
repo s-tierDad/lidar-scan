@@ -76,7 +76,16 @@ struct AirMotion {
 }
 
 final class Pointer: NSObject, ARSessionDelegate {
-    private let session = ARSession()
+    private var camera:ARSession?
+    var precision=false {
+        didSet { if !precision { releaseCamera() } }
+    }
+    private func releaseCamera(){
+        camera?.delegate=nil
+        camera?.pause()
+        camera=nil
+        ready=false;pendingFit=false;began=nil;fit=PivotFit();center()
+    }
     private let air = CMMotionManager()
     private var sampleTime=0.0
     private var carry=SIMD3<Float>.zero
@@ -127,18 +136,19 @@ final class Pointer: NSObject, ARSessionDelegate {
         if let a = UserDefaults.standard.array(forKey:"tip") as? [NSNumber], a.count == 3 {
             tip = SIMD3(a[0].floatValue,a[1].floatValue,a[2].floatValue)
         }
-        session.delegate = self
+
     }
     func start() {
         running=true;ready=false;sampleTime=0;lastFrame=0;lastUpdate=CACurrentMediaTime()
         if air.isDeviceMotionAvailable && !air.isDeviceMotionActive {
-            air.deviceMotionUpdateInterval=1.0/120.0
+            air.deviceMotionUpdateInterval=1.0/60.0
             air.startDeviceMotionUpdates(using:.xArbitraryZVertical)
         }
+        guard precision else { status="Gyro only";return }
         guard ARWorldTrackingConfiguration.isSupported else { status="Gyro";return }
         if AVCaptureDevice.authorizationStatus(for:.video) == .notDetermined {
             AVCaptureDevice.requestAccess(for:.video) { [weak self] _ in
-                DispatchQueue.main.async { if self?.running == true { self?.start() } }
+                DispatchQueue.main.async { if self?.running == true && self?.precision == true && self?.camera == nil { self?.start() } }
             }
             return
         }
@@ -146,38 +156,44 @@ final class Pointer: NSObject, ARSessionDelegate {
         status = "Move gently to map room"
         let config = ARWorldTrackingConfiguration()
         config.worldAlignment = .gravity
+        let session=camera ?? ARSession()
+        camera=session;session.delegate=self
         session.run(config, options: [.resetTracking, .removeExistingAnchors])
         center()
     }
     func stop() {
-        air.stopDeviceMotionUpdates();sampleTime=0;running = false; pendingFit = false; session.pause(); center(); ready = false; began = nil; fit = PivotFit()
+        air.stopDeviceMotionUpdates();sampleTime=0;running = false; releaseCamera()
     }
     func center() { carry = .zero;sampleTime=0; previous = nil; basis = nil; residue = .zero }
     func calibrate() {
+        guard precision,camera != nil else {return}
         fit = PivotFit(); pendingFit = true; began = nil; center()
     }
     func resetTip() {
         UserDefaults.standard.removeObject(forKey:"tip"); tip = SIMD3(-0.0817,0,0); center()
     }
-    func session(_ session: ARSession, didFailWithError error: Error) { status = "Restart 3D Mouse"; ready = false; center() }
+    func session(_ session: ARSession, didFailWithError error: Error) { guard camera===session else{return};releaseCamera();status="Gyro active" }
     func sessionWasInterrupted(_ session: ARSession) { ready = false; center(); status = "Camera interrupted" }
-    func sessionInterruptionEnded(_ session: ARSession) { if running { start() } }
+    func sessionInterruptionEnded(_ session: ARSession) { if running && precision && camera===session { start() } }
     func update(held: Bool, fine: Bool) {
         guard running else{return}
         rotate(held,fine)
         let fallback = airReady ? "Gyro active" : "Swipe to move"
-        guard let f=session.currentFrame else {status=fallback;previous=nil;return}
+        guard precision,let f=camera?.currentFrame else {
+            status = !held ? "Motion paused" : !airReady ? "Swipe to move" : precision ? "Gyro active · Camera idle" : "Gyro only · Camera off"
+            previous=nil;return
+        }
         let now = CACurrentMediaTime()
         if !held { previous = nil; residue = .zero }
         guard f.timestamp != lastFrame else {
-            if now - lastUpdate > 0.15 { ready = false; previous = nil; status=fallback }
+            if now - lastUpdate > 0.15 { ready = false; previous = nil; status=fallback;pendingFit=false;began=nil }
             return
         }
         if now-lastUpdate>0.15 {previous=nil}
         lastFrame = f.timestamp; lastUpdate = now
         guard case .normal = f.camera.trackingState else {
             ready=false;previous=nil;basis=nil;residue = .zero;status=fallback
-            if began != nil { pendingFit = true }
+            if began != nil || pendingFit { pendingFit = false }
             began = nil; fit = PivotFit(); return
         }
         ready = true

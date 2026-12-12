@@ -45,6 +45,7 @@ final class FlightController: UIViewController, DataScannerViewControllerDelegat
         pad.haptics = !defaults.bool(forKey:"quiet")
         pad.gyro.tilt = defaults.bool(forKey:"tilt")
         pad.gyro.inverted = defaults.bool(forKey:"invert")
+        pad.pointer.precision = defaults.bool(forKey:"cameraPrecision")
         pad.pointer.scroll = defaults.bool(forKey:"scroll")
         pad.gyro.gain = defaults.object(forKey:"gyroGain") as? Double ?? 1
         pad.pointer.gain = Float(defaults.object(forKey:"pointerGain") as? Double ?? 1)
@@ -73,7 +74,7 @@ final class FlightController: UIViewController, DataScannerViewControllerDelegat
     private func start() {
         guard !running, !modal, !scanning, foreground else {return}
         running = true; ticker.isPaused = false
-        UIApplication.shared.isIdleTimerDisabled = true
+        UIApplication.shared.isIdleTimerDisabled = pad.link.isLinked
         if !pad.editing {
             if pad.mode == .gyro { pad.gyro.start() }
             if pad.mode == .mouse { pad.pointer.start() }
@@ -82,7 +83,11 @@ final class FlightController: UIViewController, DataScannerViewControllerDelegat
     @objc private func frame() {
         guard running else {return}
         let state = pad.sample()
-        pad.link.send(state);pad.setNeedsDisplay()
+        pad.link.send(state)
+        if UIApplication.shared.isIdleTimerDisabled != pad.link.isLinked {
+            UIApplication.shared.isIdleTimerDisabled=pad.link.isLinked
+        }
+        pad.setNeedsDisplay()
     }
     private func choose(_ id:String) {
         if id.hasPrefix("mode"),let index = Int(id.suffix(1)),index < Mode.allCases.count {
@@ -120,9 +125,12 @@ final class FlightController: UIViewController, DataScannerViewControllerDelegat
         items[0].0 = "Haptics   ·   " + (p.haptics ? "On" : "Off")
         if p.mode == .mouse {
             items.append(("Sensitivity   ·   "+String(format:"%.2f×",p.pointer.gain),{[weak self] in self?.gain()}))
+            toggle("Camera precision",p.pointer.precision,"cameraPrecision"){p.pointer.precision = $0}
+            if p.pointer.precision {
             toggle("Depth scrolling",p.pointer.scroll,"scroll"){p.pointer.scroll = $0}
             items.append(("Calibrate physical tip",{ [weak self] in self?.calibrationHelp() }))
             if p.pointer.calibrated {items.append(("Reset tip",{ p.pointer.resetTip() }))}
+            }
         } else {
             if p.mode == .gyro {
                 items.append(("Sensitivity   ·   "+String(format:"%.2f×",p.gyro.gain),{[weak self] in self?.gain()}))
@@ -131,7 +139,7 @@ final class FlightController: UIViewController, DataScannerViewControllerDelegat
             }
             items.append(("Reset this layout",{p.reset()}))
         }
-        menu("Tune "+pad.mode.label,"Changes are saved on this iPhone.",items)
+        menu("Tune "+pad.mode.label,p.mode == .mouse ? "Gyro tracks wrist turns. Camera precision adds physical tip movement and uses more battery." : "Changes are saved on this iPhone.",items)
     }
     private func gain() {
         let values: [Double] = [0.5,0.75,1,1.5,2,3]
