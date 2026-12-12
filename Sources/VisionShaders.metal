@@ -15,6 +15,8 @@ struct VisionUniforms {
     float    time;
     float    gain;          // night-vision amplification
     int      mode;          // 0 thermal, 1 predator, 2 night, 3 sonar, 4 lidar-x
+    float2   mlSize;        // RANGE+ AI depth map size
+    int      boost;         // 1 = use AI depth beyond the LiDAR
 };
 
 struct VOut { float4 pos [[position]]; };
@@ -107,7 +109,8 @@ fragment float4 visionFragment(VOut in [[stage_in]],
                                texture2d<float, access::sample> texY [[texture(0)]],
                                texture2d<float, access::sample> texCbCr [[texture(1)]],
                                texture2d<float, access::read> texDepth [[texture(2)]],
-                               texture2d<float, access::read> texConf [[texture(3)]]) {
+                               texture2d<float, access::read> texConf [[texture(3)]],
+                               texture2d<float, access::read> texAI [[texture(4)]]) {
     constexpr sampler s(address::clamp_to_edge, filter::linear);
     float2 viewUV = in.pos.xy / u.viewSize;
     float2 uv = (u.viewToImage * float3(viewUV, 1)).xy;
@@ -129,6 +132,18 @@ fragment float4 visionFragment(VOut in [[stage_in]],
     float dy = depthJBU(texDepth, texY, s, uv + float2(0, h.y), u.depthSize, texY.sample(s, uv + float2(0, h.y)).r)
              - depthJBU(texDepth, texY, s, uv - float2(0, h.y), u.depthSize, texY.sample(s, uv - float2(0, h.y)).r);
     dx *= 2.0; dy *= 2.0;                                                 // same scale as a 1-texel difference
+    if (u.boost == 1) {
+        // RANGE+: calibrated AI depth takes over where the LiDAR has nothing or is fading (> 4 m)
+        float ai = depthAt(texAI, uv, u.mlSize);
+        if (ai > 0.05) {
+            float w = d <= 0.05 ? 1.0 : smoothstep(4.0, 5.0, d);
+            float aix = depthAt(texAI, uv + float2(1.0 / u.mlSize.x, 0), u.mlSize) - depthAt(texAI, uv - float2(1.0 / u.mlSize.x, 0), u.mlSize);
+            float aiy = depthAt(texAI, uv + float2(0, 1.0 / u.mlSize.y), u.mlSize) - depthAt(texAI, uv - float2(0, 1.0 / u.mlSize.y), u.mlSize);
+            d = mix(d, ai, w);
+            dx = mix(dx, aix * (u.mlSize.x / u.depthSize.x), w);
+            dy = mix(dy, aiy * (u.mlSize.y / u.depthSize.y), w);
+        }
+    }
     float conf = texConf.read(uint2(clamp(uv * u.depthSize, float2(0), u.depthSize - 1))).r * 255.0; // 0,1,2
     bool valid = d > 0.05;
     float edge = saturate(length(float2(dx, dy)) / max(d, 0.2) * 6.0);           // depth discontinuity

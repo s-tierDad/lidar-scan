@@ -52,6 +52,19 @@ final class VisionRenderer: NSObject, ObservableObject, MTKViewDelegate {
     @Published var nearestAhead: Float?        // closest return in the central window
     @Published var status = "Starting LiDAR…"
     @Published var fps = 0
+    @Published var rangePlus = false            // AI depth beyond the LiDAR
+    @Published var rangePlusAvailable = false
+    @Published var aiInfo = ""
+    @Published var aiCentre: Float?
+    private lazy var booster = RangeBooster(device: device)
+    private lazy var dummy: MTLTexture = {
+        let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .r32Float, width: 1, height: 1, mipmapped: false)
+        d.usage = .shaderRead
+        let t = device.makeTexture(descriptor: d)!
+        var z: Float = 0
+        t.replace(region: MTLRegionMake2D(0, 0, 1, 1), mipmapLevel: 0, withBytes: &z, bytesPerRow: 4)
+        return t
+    }()
 
     let session = ARSession()
     private let device: MTLDevice
@@ -153,7 +166,9 @@ final class VisionRenderer: NSObject, ObservableObject, MTKViewDelegate {
             nearM: nearM, farM: max(farM, nearM + 0.1),
             time: Float(CACurrentMediaTime() - start),
             gain: gain,
-            mode: Int32(mode.rawValue))
+            mode: Int32(mode.rawValue),
+            mlSize: booster.size,
+            boost: (rangePlus && booster.texture != nil) ? 1 : 0)
 
         enc.setRenderPipelineState(pipeline)
         enc.setFragmentBytes(&u, length: MemoryLayout<VisionUniforms>.stride, index: 0)
@@ -161,6 +176,7 @@ final class VisionRenderer: NSObject, ObservableObject, MTKViewDelegate {
         enc.setFragmentTexture(CVMetalTextureGetTexture(cTex), index: 1)
         enc.setFragmentTexture(CVMetalTextureGetTexture(dTex), index: 2)
         enc.setFragmentTexture(CVMetalTextureGetTexture(fTex), index: 3)
+        enc.setFragmentTexture(booster.texture ?? dummy, index: 4)
         enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
         enc.endEncoding()
         let keep = [yTex, cTex, dTex, fTex]               // CVMetalTextures must outlive the GPU work
@@ -169,6 +185,7 @@ final class VisionRenderer: NSObject, ObservableObject, MTKViewDelegate {
         cmd.commit()
 
         frameCount += 1
+        if rangePlus { booster.submit(frame) }
         updateReadouts(depth: depth, conf: conf, frame: frame)
     }
 
@@ -223,7 +240,11 @@ final class VisionRenderer: NSObject, ObservableObject, MTKViewDelegate {
         case .limited: tracking = mode.worksInDark ? "LIDAR ONLY · LOW LIGHT" : "LOW LIGHT"
         case .notAvailable: tracking = "NO TRACK"
         }
+        let avail = booster.available, info = booster.fitInfo, aic = booster.centreMetres
         DispatchQueue.main.async {
+            self.rangePlusAvailable = avail
+            self.aiInfo = info
+            self.aiCentre = aic
             self.centerDistance = c
             self.nearestAhead = n
             self.fps = f
@@ -257,4 +278,6 @@ struct VisionUniforms {
     var time: Float
     var gain: Float
     var mode: Int32
+    var mlSize: SIMD2<Float>
+    var boost: Int32
 }

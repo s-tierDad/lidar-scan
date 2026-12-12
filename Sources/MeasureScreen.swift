@@ -6,7 +6,17 @@ import simd
 /// Tape measure on the LiDAR. Each point is the median of ~12 frames of depth at the reticle
 /// (outliers dropped), and every length shows its measured spread as ± so you know how far to trust it.
 final class MeasureController: NSObject, ObservableObject, ARSessionDelegate {
-    struct MPoint { let p: SIMD3<Float>; let sigma: Float }
+    /// A measured point. Its position is pinned to an ARKit anchor (so it follows ARKit's map corrections)
+    /// and keeps getting re-measured whenever it's in view: every new viewing angle is fused in with
+    /// inverse-variance weighting, so walking around makes it more accurate instead of moving it.
+    struct MPoint {
+        var anchor: ARAnchor
+        var offset: SIMD3<Float>             // fused correction relative to the anchor
+        var variance: Float                  // m^2
+        var views: Int
+        var p: SIMD3<Float> { SIMD3(anchor.transform.columns.3.x, anchor.transform.columns.3.y, anchor.transform.columns.3.z) + offset }
+        var sigma: Float { sqrt(variance) }
+    }
 
     @Published var points: [MPoint] = []
     @Published var live: SIMD3<Float>?            // where the reticle hits right now
@@ -24,6 +34,9 @@ final class MeasureController: NSObject, ObservableObject, ARSessionDelegate {
     private var placingFrames = 0
     private var lastUI: TimeInterval = 0
     private var liveLine: ModelEntity?
+    private var smoothed: SIMD3<Float>?
+    private var lastFuse: TimeInterval = 0
+    @Published var snapped = false
 
     func start(_ v: ARView) {
         arView = v
@@ -39,7 +52,11 @@ final class MeasureController: NSObject, ObservableObject, ARSessionDelegate {
     // MARK: per frame
 
     func session(_ session: ARSession, didUpdate frame: ARFrame) {
-        let hit = target(frame)
+        let hit = stabilize(target(frame), frame: frame)
+        if frame.timestamp - lastFuse > 1.0 / 15, !points.isEmpty {
+            lastFuse = frame.timestamp
+            reobserve(frame)
+        }
         if placing {
             placingFrames += 1
             if let h = hit { samples.append(h) }
@@ -60,6 +77,74 @@ final class MeasureController: NSObject, ObservableObject, ARSessionDelegate {
         else { status = "Tap + to drop the next point" }
         updateLiveLine()
         updateLabels()
+    }
+
+    /// Live reticle: light temporal smoothing (snaps through on a real jump to a new surface),
+    /// and snaps onto an existing point when the reticle is over it, so shapes close exactly.
+    private func stabilize(_ raw: SIMD3<Float>?, frame: ARFrame) -> SIMD3<Float>? {
+        snapped = false
+        if let v = arView {
+            let mid = CGPoint(x: v.bounds.midX, y: v.bounds.midY)
+            for pt in points {
+                if let s = v.project(pt.p), hypot(s.x - mid.x, s.y - mid.y) < 22 { snapped = true; smoothed = pt.p; return pt.p }
+            }
+        }
+        guard let r = raw else { smoothed = nil; return nil }
+        if let s = smoothed, simd_distance(s, r) < 0.04 { smoothed = s + (r - s) * 0.35 } else { smoothed = r }
+        return smoothed
+    }
+
+    /// Re-measures every placed point that is in view: project it into the depth map, read the LiDAR there,
+    /// turn that pixel back into a 3-D point and fuse it if it agrees (same surface, not something in front).
+    private func reobserve(_ frame: ARFrame) {
+        guard let sd = frame.sceneDepth else { return }
+        let dm = sd.depthMap
+        CVPixelBufferLockBaseAddress(dm, .readOnly); defer { CVPixelBufferUnlockBaseAddress(dm, .readOnly) }
+        let cm = sd.confidenceMap
+        if let cm = cm { CVPixelBufferLockBaseAddress(cm, .readOnly) }
+        defer { if let cm = cm { CVPixelBufferUnlockBaseAddress(cm, .readOnly) } }
+        guard let db = CVPixelBufferGetBaseAddress(dm) else { return }
+        let dw = CVPixelBufferGetWidth(dm), dh = CVPixelBufferGetHeight(dm), drow = CVPixelBufferGetBytesPerRow(dm)
+        let cb = cm.flatMap { CVPixelBufferGetBaseAddress($0) }, crow = cm.map { CVPixelBufferGetBytesPerRow($0) } ?? 0
+        let cam = frame.camera
+        let img = cam.imageResolution
+        let sx = Float(dw) / Float(img.width), sy = Float(dh) / Float(img.height)
+        let K = cam.intrinsics
+        let fx = K[0][0] * sx, fy = K[1][1] * sy, cx = K[2][0] * sx, cy = K[2][1] * sy
+        let c2w = cam.transform, w2c = c2w.inverse
+        for i in points.indices {
+            let p = points[i].p
+            let c = w2c * SIMD4<Float>(p.x, p.y, p.z, 1)
+            let z = -c.z
+            guard z > 0.1, z < 5.0 else { continue }
+            let u = fx * c.x / z + cx, v = fy * -c.y / z + cy
+            // only the central part of the view: depth is best there and lens edges are less reliable
+            guard u > Float(dw) * 0.15, u < Float(dw) * 0.85, v > Float(dh) * 0.15, v < Float(dh) * 0.85 else { continue }
+            var vals: [Float] = []
+            let ui = Int(u), vi = Int(v)
+            for yy in (vi - 1)...(vi + 1) {
+                let dp = (db + yy * drow).assumingMemoryBound(to: Float32.self)
+                for xx in (ui - 1)...(ui + 1) {
+                    if let cb = cb, (cb + yy * crow).assumingMemoryBound(to: UInt8.self)[xx] < 2 { continue }
+                    if dp[xx] > 0.1 { vals.append(dp[xx]) }
+                }
+            }
+            guard vals.count >= 5 else { continue }
+            vals.sort()
+            let d = vals[vals.count / 2]
+            // pixel -> camera ray -> world point at the measured depth
+            let xc = (u - cx) / fx * d, yc = -(v - cy) / fy * d
+            let q4 = c2w * SIMD4<Float>(xc, yc, -d, 1)
+            let q = SIMD3(q4.x, q4.y, q4.z)
+            let obsVar = pow(0.003 + 0.006 * d, 2)
+            let gate = 0.03 + 3 * points[i].sigma
+            guard simd_distance(q, p) < gate else { continue }      // occluded or a different surface
+            let k = points[i].variance / (points[i].variance + obsVar)
+            points[i].offset += (q - p) * k
+            points[i].variance = max(points[i].variance * (1 - k), 0.0015 * 0.0015)
+            points[i].views += 1
+        }
+        rebuild()
     }
 
     /// Reticle hit: LiDAR depth at screen centre (5×5 median, confident pixels only), then mesh/plane ray-cast.
@@ -117,14 +202,38 @@ final class MeasureController: NSObject, ObservableObject, ARSessionDelegate {
         let keep = samples.filter { simd_distance($0, m) < 0.03 }
         let use = keep.count >= 6 ? keep : samples
         let mean = use.reduce(SIMD3<Float>(repeating: 0), +) / Float(use.count)
-        let sigma = sqrt(use.map { simd_distance_squared($0, mean) }.reduce(0, +) / Float(use.count))
-        points.append(MPoint(p: mean, sigma: sigma))
+        let spread = use.map { simd_distance_squared($0, mean) }.reduce(0, +) / Float(use.count)
+        var t = matrix_identity_float4x4
+        t.columns.3 = SIMD4(mean.x, mean.y, mean.z, 1)
+        let anchor = ARAnchor(name: "measure", transform: t)
+        arView?.session.add(anchor: anchor)
+        // standard error of the mean, floored by the sensor's own noise at this range
+        let range = arView.map { simd_distance(mean, $0.cameraTransform.translation) } ?? 1
+        let variance = max(spread / Float(use.count), pow(0.003 + 0.006 * range, 2))
+        points.append(MPoint(anchor: anchor, offset: .zero, variance: variance, views: 1))
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         rebuild()
     }
 
-    func undo() { if !points.isEmpty { points.removeLast(); rebuild() } }
-    func clear() { points.removeAll(); rebuild() }
+    func undo() {
+        guard let last = points.popLast() else { return }
+        arView?.session.remove(anchor: last.anchor)
+        rebuild()
+    }
+    func clear() {
+        points.forEach { arView?.session.remove(anchor: $0.anchor) }
+        points.removeAll()
+        rebuild()
+    }
+
+    /// ARKit refines anchors as its map improves: pick up the corrected transforms.
+    func session(_ session: ARSession, didUpdate anchors: [ARAnchor]) {
+        var changed = false
+        for a in anchors where a.name == "measure" {
+            if let i = points.firstIndex(where: { $0.anchor.identifier == a.identifier }) { points[i].anchor = a; changed = true }
+        }
+        if changed { rebuild() }
+    }
 
     // MARK: text
 
@@ -142,7 +251,7 @@ final class MeasureController: NSObject, ObservableObject, ARSessionDelegate {
 
     /// ± for a segment: both points' spread + a small range-dependent LiDAR term.
     func error(_ a: MPoint, _ b: MPoint, range: Float) -> Float {
-        sqrt(a.sigma * a.sigma + b.sigma * b.sigma) + 0.002 + 0.003 * range
+        2 * sqrt(a.variance + b.variance)          // ~95% band
     }
 
     // MARK: AR drawing
@@ -217,7 +326,8 @@ struct MeasureScreen: View {
 
             // reticle
             ZStack {
-                Circle().stroke(m.placing ? Color.orange : Color.white, lineWidth: 2).frame(width: 34, height: 34)
+                Circle().stroke(m.placing ? Color.orange : (m.snapped ? Color.green : Color.white), lineWidth: m.snapped ? 3 : 2)
+                    .frame(width: m.snapped ? 44 : 34, height: m.snapped ? 44 : 34)
                 Circle().fill(m.live == nil ? Color.red : Color.white).frame(width: 5, height: 5)
             }
             .allowsHitTesting(false)

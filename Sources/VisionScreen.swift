@@ -52,7 +52,8 @@ private struct HUD: View {
             .padding(.horizontal).padding(.top, 8)
 
             Spacer()
-            Reticle(distance: r.centerDistance, accent: accent)
+            Reticle(distance: r.centerDistance ?? (r.rangePlus ? r.aiCentre : nil),
+                    isAI: r.centerDistance == nil && r.rangePlus && r.aiCentre != nil, accent: accent)
             Spacer()
 
             // palette scale + note
@@ -75,7 +76,19 @@ private struct HUD: View {
             // range / gain controls
             VStack(spacing: 6) {
                 LabeledSlider(title: "RANGE", value: Binding(get: { Double(r.farM) }, set: { r.farM = Float($0) }),
-                              range: 0.8...5.0, format: "%.1f m", accent: accent)
+                              range: 0.8...(r.rangePlus ? 30.0 : 5.0), format: "%.1f m", accent: accent)
+                if r.rangePlusAvailable {
+                    Button { r.rangePlus.toggle(); if !r.rangePlus { r.farM = min(r.farM, 5) } } label: {
+                        HStack {
+                            Image(systemName: r.rangePlus ? "scope" : "plus.viewfinder")
+                            Text(r.rangePlus ? "RANGE+ ON · \(r.aiInfo)" : "RANGE+ (AI depth past 5 m)")
+                                .font(.system(size: 11, weight: .heavy, design: .monospaced))
+                            Spacer()
+                        }
+                        .padding(.horizontal, 10).padding(.vertical, 6)
+                        .background(r.rangePlus ? accent.opacity(0.25) : Color.black.opacity(0.4), in: RoundedRectangle(cornerRadius: 8))
+                    }
+                }
                 if r.mode == .night {
                     LabeledSlider(title: "GAIN", value: Binding(get: { Double(r.gain) }, set: { r.gain = Float($0) }),
                                   range: 1...12, format: "×%.0f", accent: accent)
@@ -117,6 +130,7 @@ private struct HUD: View {
 /// Crosshair with live range at the centre of the view.
 private struct Reticle: View {
     let distance: Float?
+    var isAI = false
     let accent: Color
     var body: some View {
         ZStack {
@@ -127,7 +141,7 @@ private struct Reticle: View {
                     .offset(y: -70).rotationEffect(.degrees(Double(i) * 90))
             }
             Circle().fill(accent).frame(width: 4, height: 4)
-            Text(distance.map { String(format: "%.2f m", $0) } ?? "— — m")
+            Text(distance.map { String(format: isAI ? "~%.1f m AI" : "%.2f m", $0) } ?? "— — m")
                 .font(.system(size: 15, weight: .heavy, design: .monospaced))
                 .padding(.horizontal, 8).padding(.vertical, 3)
                 .background(.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 4))

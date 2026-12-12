@@ -19,12 +19,15 @@ targets:
       - path: Sources
         excludes:
           - Info.plist
+      - path: Models               # compiled CoreML model(s), copied into the app as a folder
+        type: folder
+        buildPhase: resources
     info:
       path: Sources/Info.plist
       properties:
         CFBundleDisplayName: LiDAR Scan
-        CFBundleShortVersionString: "3.3.0"
-        CFBundleVersion: "33"
+        CFBundleShortVersionString: "3.4.0"
+        CFBundleVersion: "34"
         CFBundleName: LidarScan
         UILaunchScreen: {}
         NSCameraUsageDescription: The camera and LiDAR scanner are used to capture a 3D scan of your surroundings.
