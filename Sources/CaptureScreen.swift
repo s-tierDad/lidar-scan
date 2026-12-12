@@ -108,6 +108,12 @@ private struct Overlay: View {
                 .padding(.horizontal, 14).padding(.vertical, 6)
                 .background(.ultraThinMaterial, in: Capsule())
                 Spacer()
+                if DebugLink.available {
+                    Button { c.liveToPC.toggle() } label: {
+                        Text(c.liveToPC ? "LIVE→PC ●" : "LIVE→PC").font(.caption.bold()).padding(10)
+                            .background(c.liveToPC ? Color.red.opacity(0.85) : Color.gray.opacity(0.6), in: Capsule())
+                    }
+                }
                 Button { c.setExposureLock(!c.exposureLocked) } label: {
                     Text(c.exposureLocked ? "AE·WB 🔒" : "AE·WB").font(.caption.bold()).padding(10)
                         .background(c.exposureLocked ? Color.yellow.opacity(0.8) : Color.gray.opacity(0.6), in: Capsule())
@@ -166,6 +172,11 @@ private struct Overlay: View {
                             Text("\(Int((c.surfacePercent ?? c.coverage.score) * 100))%")
                                 .font(.title3.bold().monospacedDigit())
                             Text(c.surfacePercent == nil ? "ring" : "surface").font(.caption2).opacity(0.8)
+                        }
+                        Button { c.showMesh.toggle() } label: {
+                            Label(c.showMesh ? "Mesh on" : "Mesh off", systemImage: "square.grid.3x3")
+                                .font(.caption2.bold()).padding(.horizontal, 8).padding(.vertical, 6)
+                                .background(c.showMesh ? Color.cyan.opacity(0.7) : Color.gray.opacity(0.6), in: Capsule())
                         }
                         Button { c.paintOn.toggle() } label: {
                             Label(c.paintOn ? "Paint on" : "Paint off", systemImage: c.paintOn ? "paintbrush.fill" : "paintbrush")

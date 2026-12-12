@@ -30,6 +30,16 @@ final class PhotoCaptureController: NSObject, ObservableObject, ARSessionDelegat
     @Published var exposureLocked = false
     @Published var surfacePercent: Double?      // share of the subject's surface seen by 3+ photos
     @Published var paintOn = true { didSet { surface.setVisible(paintOn) } }
+    @Published var liveToPC = false
+    private lazy var debugLink = DebugLink(scanName: folder.lastPathComponent)
+    private var lastDebug: TimeInterval = 0
+    private var lastTracking = "starting"
+    @Published var showMesh = false {
+        didSet {
+            if showMesh { arView?.debugOptions.insert(.showSceneUnderstanding) }
+            else { arView?.debugOptions.remove(.showSceneUnderstanding) }
+        }
+    }
     let surface: CoverageSurface
     private var lastSurfaceRefresh: TimeInterval = 0
     private var photoViews: [CoverageSurface.PhotoView] = []   // every photo, so ones taken before Set Center count too
@@ -218,10 +228,36 @@ final class PhotoCaptureController: NSObject, ObservableObject, ARSessionDelegat
         }
         refreshUI(pos: pos, force: false, frame: frame)
         updateAttitude(frame: frame, pos: pos, fwd: fwd)
+        switch frame.camera.trackingState {
+        case .normal: lastTracking = "normal"
+        case .limited(let r): lastTracking = "limited:\(r)"
+        case .notAvailable: lastTracking = "none"
+        }
+        if liveToPC, t - lastDebug > 1.5 {
+            lastDebug = t
+            sendDebug(frame: frame, pos: pos)
+        }
         if centerSet, paintOn, t - lastSurfaceRefresh > 1.0 {
             lastSurfaceRefresh = t
             repaintSurface(frame: frame, photo: nil)
         }
+    }
+
+    private func sendDebug(frame: ARFrame, pos: SIMD3<Float>) {
+        let st = surface.lastStats
+        var s: [String: Any] = [
+            "mode": mode.rawValue, "photos": photoCount, "blurry": rejectedBlurry,
+            "ring": coverage.score, "surface": surfacePercent ?? -1, "centerSet": centerSet,
+            "tracking": lastTracking, "guidance": guidance,
+            "meshAnchors": frame.anchors.filter { $0 is ARMeshAnchor }.count,
+            "facesSeen": st.facesSeen, "facesKept": st.facesKept, "facesSkippedClass": st.facesSkippedClass,
+            "facesFar": st.facesFar, "exposureLocked": exposureLocked, "still": stillResolution,
+            "linSpeed": linSpeed, "angSpeed": angSpeed, "hot": DeviceProfile.isHot,
+            "light": frame.lightEstimate?.ambientIntensity ?? -1,
+            "rollDeg": attitude.rollDeg ?? 999, "elevationDeg": attitude.elevationDeg ?? 999
+        ]
+        if let c = coverage.center { s["distance"] = simd_distance(c, pos) }
+        debugLink.send(view: arView, stats: s)
     }
 
     /// Re-colours the subject's mesh; with a photo, first credits what that photo saw.

@@ -76,6 +76,32 @@ static float depthAt(texture2d<float, access::read> dt, float2 uv, float2 size) 
     return ws > 1e-4 ? dot(d, w) / ws : 0.0;
 }
 
+// Edge-aware ("joint bilateral") upsampling: the 256x192 LiDAR depth is rebuilt at screen resolution,
+// weighting each nearby depth sample by how much the camera image looks the same there.
+// Result: depth edges snap to the real object outlines instead of smearing across them.
+static float depthJBU(texture2d<float, access::read> dt, texture2d<float, access::sample> ty, sampler s,
+                      float2 uv, float2 size, float lumHere) {
+    float2 p = uv * size - 0.5;
+    int2 base = int2(floor(p));
+    int2 mx = int2(size) - 1;
+    float wsum = 0.0, dsum = 0.0;
+    for (int j = -1; j <= 2; j++) {
+        for (int i = -1; i <= 2; i++) {
+            int2 q = clamp(base + int2(i, j), int2(0), mx);
+            float d = dt.read(uint2(q)).r;
+            if (d <= 0.05) continue;
+            float2 off = float2(base + int2(i, j)) - p;
+            float ws = exp(-dot(off, off) / 1.2);                         // spatial: ~1 texel
+            float2 quv = (float2(q) + 0.5) / size;
+            float dl = ty.sample(s, quv).r - lumHere;
+            float wr = exp(-(dl * dl) / (2.0 * 0.06 * 0.06)) + 0.02;      // range: same-looking surface
+            float w = ws * wr;
+            wsum += w; dsum += w * d;
+        }
+    }
+    return wsum > 1e-5 ? dsum / wsum : 0.0;
+}
+
 fragment float4 visionFragment(VOut in [[stage_in]],
                                constant VisionUniforms &u [[buffer(0)]],
                                texture2d<float, access::sample> texY [[texture(0)]],
@@ -96,9 +122,13 @@ fragment float4 visionFragment(VOut in [[stage_in]],
 
     // depth + local geometry
     float2 texel = 1.0 / u.depthSize;
-    float d  = depthAt(texDepth, uv, u.depthSize);
-    float dx = depthAt(texDepth, uv + float2(texel.x, 0), u.depthSize) - depthAt(texDepth, uv - float2(texel.x, 0), u.depthSize);
-    float dy = depthAt(texDepth, uv + float2(0, texel.y), u.depthSize) - depthAt(texDepth, uv - float2(0, texel.y), u.depthSize);
+    float2 h = texel * 0.5;
+    float d  = depthJBU(texDepth, texY, s, uv, u.depthSize, lum);
+    float dx = depthJBU(texDepth, texY, s, uv + float2(h.x, 0), u.depthSize, texY.sample(s, uv + float2(h.x, 0)).r)
+             - depthJBU(texDepth, texY, s, uv - float2(h.x, 0), u.depthSize, texY.sample(s, uv - float2(h.x, 0)).r);
+    float dy = depthJBU(texDepth, texY, s, uv + float2(0, h.y), u.depthSize, texY.sample(s, uv + float2(0, h.y)).r)
+             - depthJBU(texDepth, texY, s, uv - float2(0, h.y), u.depthSize, texY.sample(s, uv - float2(0, h.y)).r);
+    dx *= 2.0; dy *= 2.0;                                                 // same scale as a 1-texel difference
     float conf = texConf.read(uint2(clamp(uv * u.depthSize, float2(0), u.depthSize - 1))).r * 255.0; // 0,1,2
     bool valid = d > 0.05;
     float edge = saturate(length(float2(dx, dy)) / max(d, 0.2) * 6.0);           // depth discontinuity

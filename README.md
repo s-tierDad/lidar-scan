@@ -6,6 +6,11 @@ Every release has two files with the version in the name:
 - **LiDAR-Scan-PC-Setup-vX.Y.Z.exe**: the PC app. Double-click to install (no admin needed). It adds the
   **LiDAR Scan Receiver** and **Build Model (drop scan here)** desktop icons.
 
+## Measure
+Tape measure on the LiDAR. Each point is the median of about 12 frames of depth at the reticle, with outliers dropped.
+Chain as many points as you like. Each segment shows its length **± its measured spread**, and the total is shown at the top.
+Switch between metric and feet/inches. It's reliable within the LiDAR's ~5 m range. Expect about ±1 cm close up and more further away.
+
 ## Vision (live, GPU)
 HEAT·MAP, HUNTER, NIGHT, SONAR and LIDAR-X are rendered by one Metal pass over the camera and LiDAR at display rate.
 The heat-style modes colour by **distance** (near = hot). The iPhone has no thermal sensor, so they don't show

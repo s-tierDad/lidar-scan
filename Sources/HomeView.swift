@@ -6,6 +6,7 @@ struct ContentView: View {
     @State private var capturing: CaptureMode?
     @State private var path: [ScanEntry] = []
     @State private var showVision = false
+    @State private var showMeasure = false
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -23,6 +24,13 @@ struct ContentView: View {
                     Button { showVision = true } label: { VisionCard() }
                         .buttonStyle(.plain)
                         .fullScreenCover(isPresented: $showVision) { VisionScreen { showVision = false } }
+
+                    Button { showMeasure = true } label: {
+                        ToolCard(symbol: "ruler", title: "Measure", subtitle: "LiDAR tape measure — chain points, ± accuracy shown",
+                                 colors: [.yellow, .orange])
+                    }
+                    .buttonStyle(.plain)
+                    .fullScreenCover(isPresented: $showMeasure) { MeasureScreen { showMeasure = false } }
 
                     TipsCard()
 
@@ -91,6 +99,26 @@ private struct VisionCard: View {
                 Text("Vision").font(.title3.bold())
                 Text("Heat-map, hunter, night, sonar, LiDAR-X — live, works in the dark")
                     .font(.subheadline).foregroundStyle(.secondary)
+            }
+            Spacer()
+            Image(systemName: "chevron.right").foregroundStyle(.secondary)
+        }
+        .padding()
+        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 18))
+    }
+}
+
+private struct ToolCard: View {
+    let symbol: String, title: String, subtitle: String, colors: [Color]
+    var body: some View {
+        HStack(spacing: 16) {
+            Image(systemName: symbol).font(.system(size: 30, weight: .semibold))
+                .frame(width: 56, height: 56).foregroundStyle(.black)
+                .background(LinearGradient(colors: colors, startPoint: .topLeading, endPoint: .bottomTrailing),
+                            in: RoundedRectangle(cornerRadius: 14))
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title).font(.title3.bold())
+                Text(subtitle).font(.subheadline).foregroundStyle(.secondary)
             }
             Spacer()
             Image(systemName: "chevron.right").foregroundStyle(.secondary)

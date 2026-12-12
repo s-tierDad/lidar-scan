@@ -24,6 +24,7 @@ final class CoverageSurface {
     /// World-space copy of the mesh near the subject (taken on the main thread).
     struct Snapshot {
         var anchors: [(id: UUID, pos: [SIMD3<Float>], nrm: [SIMD3<Float>], faces: [UInt32])]
+        var facesSeen = 0, facesKept = 0, facesSkippedClass = 0, facesFar = 0
     }
 
     let mode: CaptureMode
@@ -42,6 +43,7 @@ final class CoverageSurface {
     private var seenBy: [Key: Seen] = [:]
     private var known = Set<Key>()                        // voxels already tested against every photo so far
     private var views: [PhotoView] = []                   // kept so newly meshed surfaces get credit too
+    private(set) var lastStats = Snapshot(anchors: [])
     private let queue = DispatchQueue(label: "coverage.surface", qos: .userInitiated)
     private var busy = false
     private var root: AnchorEntity?
@@ -57,7 +59,7 @@ final class CoverageSurface {
             m.blending = .transparent(opacity: .init(floatLiteral: a))
             return m
         }
-        materials = [mat(.systemRed, 0.50), mat(.systemYellow, 0.38), mat(.systemGreen, 0.22)]
+        materials = [mat(.systemRed, 0.62), mat(.systemYellow, 0.5), mat(.systemGreen, 0.35)]
     }
 
     // MARK: pure math (unit-tested on the PC side with the same formulas)
@@ -122,28 +124,42 @@ final class CoverageSurface {
             var faces = [UInt32]()
             faces.reserveCapacity(fs.count * 3)
             for f in 0..<fs.count {
-                if let c = cls {
-                    let raw = c.buffer.contents().advanced(by: c.offset + f * c.stride).assumingMemoryBound(to: UInt8.self).pointee
-                    if let k = ARMeshClassification(rawValue: Int(raw)), skip(k) { continue }
-                }
                 var tri = [UInt32](repeating: 0, count: 3)
                 for j in 0..<3 {
                     let off = (f * fs.indexCountPerPrimitive + j) * perIndex
                     tri[j] = perIndex == 4 ? ib.advanced(by: off).assumingMemoryBound(to: UInt32.self).pointee
                                            : UInt32(ib.advanced(by: off).assumingMemoryBound(to: UInt16.self).pointee)
                 }
-                if near[Int(tri[0])] || near[Int(tri[1])] || near[Int(tri[2])] { faces += tri }
+                out.facesSeen += 1
+                guard near[Int(tri[0])] || near[Int(tri[1])] || near[Int(tri[2])] else { out.facesFar += 1; continue }
+                if let c = cls {
+                    let raw = c.buffer.contents().advanced(by: c.offset + f * c.stride).assumingMemoryBound(to: UInt8.self).pointee
+                    let k = ARMeshClassification(rawValue: Int(raw)) ?? .none
+                    if skip(k, tri: tri, pos: pos, nrm: nrm, center: center) { out.facesSkippedClass += 1; continue }
+                }
+                faces += tri
+                out.facesKept += 1
             }
             if !faces.isEmpty { out.anchors.append((a.identifier, pos, nrm, faces)) }
         }
         return out
     }
 
-    private func skip(_ c: ARMeshClassification) -> Bool {
+    /// ARKit often labels a part sitting on a bench as "table" (or a machine on the ground as "floor"),
+    /// so a class alone never hides a surface near the subject: only flat, upward-facing support
+    /// surfaces below the subject's centre are skipped, plus walls/ceilings/doors/windows.
+    private func skip(_ c: ARMeshClassification, tri: [UInt32], pos: [SIMD3<Float>], nrm: [SIMD3<Float>],
+                      center: SIMD3<Float>) -> Bool {
         switch c {
-        case .floor, .ceiling, .wall, .door, .window: return true
-        case .table: return mode == .object
-        default: return false
+        case .ceiling, .door, .window: return true
+        case .wall: return mode == .object
+        case .floor, .table:
+            let n = simd_normalize(nrm[Int(tri[0])] + nrm[Int(tri[1])] + nrm[Int(tri[2])])
+            let y = (pos[Int(tri[0])].y + pos[Int(tri[1])].y + pos[Int(tri[2])].y) / 3
+            let below: Float = mode == .object ? 0.01 : 0.25
+            return n.y > 0.85 && y < center.y - below
+        default:
+            return false
         }
     }
 
@@ -152,6 +168,7 @@ final class CoverageSurface {
         if let p = newPhoto {
             queue.async { self.addPhoto(p, snapshot) }
         }
+        lastStats = snapshot
         guard !busy else { return }
         busy = true
         queue.async {

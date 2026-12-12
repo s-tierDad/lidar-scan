@@ -145,8 +145,37 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self._json(404, {"ok": False, "error": "not found"})
 
+    def _debug(self, url) -> None:
+        if not self._pin_ok():
+            return self._json(403, {"ok": False, "error": "wrong PIN"})
+        length = int(self.headers.get("Content-Length", "0") or 0)
+        if length <= 0 or length > 8 << 20:
+            return self._json(400, {"ok": False, "error": "bad size"})
+        data = self.rfile.read(length)
+        scan = re.sub(r"[^A-Za-z0-9._-]", "_", parse_qs(url.query).get("scan", ["live"])[0])[:80] or "live"
+        d = Path(State.cfg["root"]) / "_debug" / scan
+        d.mkdir(parents=True, exist_ok=True)
+        if url.path == "/debug/frame":
+            n = len(list(d.glob("frame_*.jpg"))) + 1
+            (d / f"frame_{n:04d}.jpg").write_bytes(data)
+            (d / "latest.jpg").write_bytes(data)
+        else:
+            line = data.decode("utf-8", "replace").strip().replace("\n", " ")
+            with open(d / "stats.jsonl", "a", encoding="utf-8") as f:
+                f.write(line + "\n")
+            (d / "latest.json").write_text(line, encoding="utf-8")
+            try:
+                st = json.loads(line)
+                print(f"   live {scan}: {st.get('photos')} photos, surface {st.get('surface', -1):.0%}, "
+                      f"tracking {st.get('tracking')}", end="\r", flush=True)
+            except Exception:
+                pass
+        self._json(200, {"ok": True})
+
     def do_POST(self):
         url = urlparse(self.path)
+        if url.path in ("/debug/frame", "/debug/stats"):
+            return self._debug(url)
         if url.path != "/upload":
             return self._json(404, {"ok": False, "error": "not found"})
         if not self._pin_ok():
@@ -282,6 +311,10 @@ def selftest() -> int:
         raise AssertionError("wrong PIN was accepted")
     except urllib.error.HTTPError as e:
         assert e.code == 403
+    dbg = urllib.request.Request(base + "/debug/stats?scan=T1", data=b'{"photos": 3, "surface": 0.5}', method="POST",
+                                 headers={"X-Pin": "123456", "Content-Type": "application/json"})
+    assert json.loads(urllib.request.urlopen(dbg).read())["ok"]
+    assert (Path(State.cfg["root"]) / "_debug" / "T1" / "latest.json").exists()
     import qrcode, zeroconf  # noqa: F401  (bundled into the .exe)
     httpd.shutdown()
     print(f"SELFTEST OK - receiver {VERSION}")

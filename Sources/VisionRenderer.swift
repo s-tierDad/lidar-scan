@@ -94,6 +94,8 @@ final class VisionRenderer: NSObject, ObservableObject, MTKViewDelegate {
         v.colorPixelFormat = .bgra8Unorm
         v.framebufferOnly = true
         v.preferredFramesPerSecond = 60
+        // edge-aware depth costs ~16 taps per sample: render at 2/3 of native pixels, still sharp on a 6.9\" screen
+        v.contentScaleFactor = max(1, UIScreen.main.scale * 0.67)
         v.delegate = self
         v.isOpaque = true
         return v
