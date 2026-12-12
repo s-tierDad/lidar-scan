@@ -1,0 +1,40 @@
+name: SuprFLy iPhone
+on:
+  push:
+    branches: ['suprfly/ios-01']
+permissions:
+  contents: read
+jobs:
+  ios:
+    runs-on: macos-26
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check project and build the device app
+        run: |
+          set -euo pipefail
+          cd SuprFLy/iPhone
+          plutil -lint SuprFLy/Info.plist
+          plutil -lint SuprFLy.xcodeproj/project.pbxproj
+          {
+            printf 'import Foundation\nimport simd\nimport CryptoKit\n'
+            sed -n '/^struct Report {/,/^}/p' SuprFLy/Link.swift
+            sed -n '/^struct PivotFit {/,/^}/p' SuprFLy/Tracking.swift
+            cat Check.swift
+          } > "$RUNNER_TEMP/SuprFLyCheck.swift"
+          xcrun swift "$RUNNER_TEMP/SuprFLyCheck.swift"
+          xcodebuild -project SuprFLy.xcodeproj -target SuprFLy -sdk iphoneos -configuration Release CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CONFIGURATION_BUILD_DIR="$PWD/out" build
+          test -x out/SuprFLy.app/SuprFLy
+          xcrun lipo out/SuprFLy.app/SuprFLy -verify_arch arm64
+          plutil -lint out/SuprFLy.app/Info.plist
+          mkdir Payload
+          ditto out/SuprFLy.app Payload/SuprFLy.app
+          /usr/bin/zip -qry ../../SuprFLy-unsigned.ipa Payload
+          unzip -t ../../SuprFLy-unsigned.ipa
+          shasum -a 256 ../../SuprFLy-unsigned.ipa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SuprFLy-unsigned
+          path: SuprFLy-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 7
