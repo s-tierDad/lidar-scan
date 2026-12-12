@@ -162,7 +162,16 @@ private struct Overlay: View {
                             .background(Color.pink, in: RoundedRectangle(cornerRadius: 14))
                             .foregroundStyle(.white)
                     } else {
-                        Text("\(Int(c.coverage.score * 100))%").font(.title3.bold().monospacedDigit())
+                        VStack(spacing: 2) {
+                            Text("\(Int((c.surfacePercent ?? c.coverage.score) * 100))%")
+                                .font(.title3.bold().monospacedDigit())
+                            Text(c.surfacePercent == nil ? "ring" : "surface").font(.caption2).opacity(0.8)
+                        }
+                        Button { c.paintOn.toggle() } label: {
+                            Label(c.paintOn ? "Paint on" : "Paint off", systemImage: c.paintOn ? "paintbrush.fill" : "paintbrush")
+                                .font(.caption2.bold()).padding(.horizontal, 8).padding(.vertical, 6)
+                                .background(c.paintOn ? Color.green.opacity(0.7) : Color.gray.opacity(0.6), in: Capsule())
+                        }
                     }
                     Button(finishing ? "Saving…" : "Done") { onDone() }
                         .font(.headline)

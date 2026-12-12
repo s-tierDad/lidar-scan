@@ -4,7 +4,7 @@ import ImageIO
 
 /// info.json written into every scan folder.
 struct ScanInfo: Codable {
-    static let currentVersion = "2.0"
+    static let currentVersion = "3.2"
     var mode: CaptureMode
     var created: Date
     var photos: Int
@@ -12,6 +12,7 @@ struct ScanInfo: Codable {
     var finished: Bool
     var rejectedBlurry: Int
     var appVersion: String
+    var surfaceCoverage: Double? = nil
 
     func write(to folder: URL) throws {
         let enc = JSONEncoder()

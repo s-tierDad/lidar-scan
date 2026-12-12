@@ -28,6 +28,11 @@ final class PhotoCaptureController: NSObject, ObservableObject, ARSessionDelegat
     @Published var stillResolution = ""
     @Published var flash = false
     @Published var exposureLocked = false
+    @Published var surfacePercent: Double?      // share of the subject's surface seen by 3+ photos
+    @Published var paintOn = true { didSet { surface.setVisible(paintOn) } }
+    let surface: CoverageSurface
+    private var lastSurfaceRefresh: TimeInterval = 0
+    private var photoViews: [CoverageSurface.PhotoView] = []   // every photo, so ones taken before Set Center count too
     @Published var attitude = Attitude()
 
     /// Live phone orientation for the on-screen level, aim ring and height gauge.
@@ -66,6 +71,7 @@ final class PhotoCaptureController: NSObject, ObservableObject, ARSessionDelegat
     init(mode: CaptureMode) throws {
         self.mode = mode
         self.folder = try ScanStore.makeScanFolder(label: mode == .object ? "Object" : "Equipment")
+        self.surface = CoverageSurface(mode: mode)
         super.init()
         coverage = CoverageMap(mode: mode)
         for sub in ["images", "depth", "conf"] {
@@ -89,8 +95,10 @@ final class PhotoCaptureController: NSObject, ObservableObject, ARSessionDelegat
         } else {
             warning = "No LiDAR on this phone — photos still work, but scale will be estimated."
         }
-        if ARWorldTrackingConfiguration.supportsSceneReconstruction(.mesh) {
-            config.sceneReconstruction = .mesh            // lets "Set Center" hit real surfaces
+        if ARWorldTrackingConfiguration.supportsSceneReconstruction(.meshWithClassification) {
+            config.sceneReconstruction = .meshWithClassification   // classes let the paint skip floor/walls
+        } else if ARWorldTrackingConfiguration.supportsSceneReconstruction(.mesh) {
+            config.sceneReconstruction = .mesh
         }
         config.planeDetection = [.horizontal, .vertical]
         config.isAutoFocusEnabled = true
@@ -136,6 +144,7 @@ final class PhotoCaptureController: NSObject, ObservableObject, ARSessionDelegat
             coverage.record(camera: SIMD3(m.columns.3.x, m.columns.3.y, m.columns.3.z),
                             forward: -SIMD3(m.columns.2.x, m.columns.2.y, m.columns.2.z))
         }
+        for v in photoViews { repaintSurface(frame: frame, photo: v) }
         refreshUI(pos: pos, force: true)
     }
 
@@ -209,6 +218,21 @@ final class PhotoCaptureController: NSObject, ObservableObject, ARSessionDelegat
         }
         refreshUI(pos: pos, force: false, frame: frame)
         updateAttitude(frame: frame, pos: pos, fwd: fwd)
+        if centerSet, paintOn, t - lastSurfaceRefresh > 1.0 {
+            lastSurfaceRefresh = t
+            repaintSurface(frame: frame, photo: nil)
+        }
+    }
+
+    /// Re-colours the subject's mesh; with a photo, first credits what that photo saw.
+    private func repaintSurface(frame: ARFrame?, photo: CoverageSurface.PhotoView?) {
+        guard let c = coverage.center, let f = frame ?? arView?.session.currentFrame else { return }
+        let meshes = f.anchors.compactMap { $0 as? ARMeshAnchor }
+        guard !meshes.isEmpty else { return }
+        let snap = surface.snapshot(meshes, center: c)
+        surface.update(snapshot: snap, newPhoto: photo, on: arView) { [weak self] pct in
+            self?.surfacePercent = pct
+        }
     }
 
     /// ~20 Hz: phone roll, where the subject center sits on screen, and camera elevation.
@@ -350,6 +374,12 @@ final class PhotoCaptureController: NSObject, ObservableObject, ARSessionDelegat
                 self.lastShotFwd = -SIMD3(transform.columns.2.x, transform.columns.2.y, transform.columns.2.z)
                 self.lastShotTime = frame.timestamp
                 self.coverage.record(camera: self.lastShotPos!, forward: self.lastShotFwd!)
+                let view = CoverageSurface.PhotoView(
+                    camToWorld: transform, fx: fx, fy: fy, cx: cx, cy: cy,
+                    width: Float(size.width), height: Float(size.height),
+                    depth: depth?.d ?? [], depthW: depth?.w ?? 0, depthH: depth?.h ?? 0)
+                self.photoViews.append(view)
+                if self.centerSet { self.repaintSurface(frame: nil, photo: view) }
                 self.flash = true
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { self.flash = false }
                 if self.frames.count % 10 == 0 { self.saveManifest() }
@@ -430,6 +460,10 @@ final class PhotoCaptureController: NSObject, ObservableObject, ARSessionDelegat
             }
             if let l = f.lightEstimate, l.ambientIntensity < 120 { g = "Too dark — add light or step out of shadow." }
         }
+        if let sp = surfacePercent, centerSet, coverage.filled(.level) >= CoverageMap.sectors - 2, sp < 0.85,
+           g.hasPrefix("Next pass") || g.hasPrefix("Coverage done") {
+            g = "Aim at the RED patches — those spots have no photos yet (\(Int(sp * 100))% done)."
+        }
         if DeviceProfile.isHot { g = "Phone is hot — photos paused until it cools." }
         if centerSet, let d = loc?.distance, mode == .object {
             if d > 1.6 { g = "Move closer — about one arm's length away." }
@@ -470,7 +504,8 @@ final class PhotoCaptureController: NSObject, ObservableObject, ARSessionDelegat
     private func writeInfo(finished: Bool) {
         let info = ScanInfo(mode: mode, created: created, photos: frames.count,
                             coverage: coverage.score, finished: finished,
-                            rejectedBlurry: rejectedBlurry, appVersion: ScanInfo.currentVersion)
+                            rejectedBlurry: rejectedBlurry, appVersion: ScanInfo.currentVersion,
+                            surfaceCoverage: surfacePercent)
         try? info.write(to: folder)
     }
 }

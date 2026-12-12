@@ -113,7 +113,7 @@ struct ScanDetailView: View {
         HStack {
             stat("\(scan.photoCount)", "photos")
             if let i = scan.info {
-                stat("\(Int(i.coverage * 100))%", "coverage")
+                stat("\(Int((i.surfaceCoverage ?? i.coverage) * 100))%", i.surfaceCoverage == nil ? "coverage" : "surface")
                 stat("\(i.rejectedBlurry)", "blurry skipped")
             }
             stat(ByteCountFormatter.string(fromByteCount: scan.sizeOnDisk, countStyle: .file), "size")
@@ -133,8 +133,8 @@ struct ScanDetailView: View {
         if FileManager.default.fileExists(atPath: existingZip.path) { zipURL = existingZip }
         let urls = scan.imageURLs(limit: 16)
         thumbs = await Task.detached { urls.compactMap { ScanLibrary.thumbnail($0, maxPixel: 200) } }.value
-        if let i = scan.info, i.coverage < 0.6 {
-            message = "Coverage is \(Int(i.coverage * 100))%. Missing sides usually become holes in the model — rescan if you can."
+        if let i = scan.info, (i.surfaceCoverage ?? i.coverage) < 0.6 {
+            message = "Coverage is \(Int((i.surfaceCoverage ?? i.coverage) * 100))%. Missing sides usually become holes in the model — rescan if you can."
         }
     }
 
