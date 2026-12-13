@@ -88,7 +88,7 @@ struct CoverageMap {
 
     /// One plain instruction for the person holding the phone.
     func guidance(camera p: SIMD3<Float>?) -> String {
-        guard center != nil else { return "Aim at the middle of the subject and tap Set Center." }
+        guard center != nil else { return "Tap the object to start (or aim at it and press Set Center)." }
         for band in [Band.level, .high, .low] {
             if filled(band) >= target(for: band) { continue }
             let passName: String

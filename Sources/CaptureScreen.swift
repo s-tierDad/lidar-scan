@@ -70,7 +70,19 @@ private struct CameraView: UIViewRepresentable {
         let v = ARView(frame: .zero, cameraMode: .ar, automaticallyConfigureSession: false)
         v.renderOptions.insert(.disableMotionBlur)
         controller.start(on: v)
+        // tap the object to set the centre (works again later to move it)
+        v.addGestureRecognizer(UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.tap(_:))))
         return v
+    }
+    func makeCoordinator() -> Coordinator { Coordinator(controller: controller) }
+    final class Coordinator: NSObject {
+        let controller: PhotoCaptureController
+        init(controller: PhotoCaptureController) { self.controller = controller }
+        @objc func tap(_ g: UITapGestureRecognizer) {
+            guard let v = g.view, !controller.centerSet else { return }
+            controller.setCenter(at: g.location(in: v))
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        }
     }
     func updateUIView(_ uiView: ARView, context: Context) {}
     static func dismantleUIView(_ uiView: ARView, coordinator: ()) { uiView.session.pause() }
@@ -142,17 +154,32 @@ private struct Overlay: View {
             Spacer()
 
             if !c.centerSet {
-                Image(systemName: "plus.viewfinder").font(.system(size: 64, weight: .thin)).foregroundStyle(.white)
-                    .offset(y: -40)
+                VStack(spacing: 8) {
+                    Image(systemName: "hand.tap").font(.system(size: 54, weight: .thin))
+                    Text("TAP THE OBJECT").font(.system(size: 15, weight: .heavy, design: .monospaced))
+                }
+                .foregroundStyle(.white).shadow(color: .black, radius: 4)
+                .offset(y: -40)
                 Spacer()
             }
 
             // Bottom controls
             HStack(alignment: .bottom) {
-                CoverageRing(map: c.coverage, sector: c.cameraSector, band: c.cameraBand)
-                    .frame(width: 128, height: 128)
-                    .padding(8)
-                    .background(.ultraThinMaterial, in: Circle())
+                if c.surfacePercent == nil {
+                    CoverageRing(map: c.coverage, sector: c.cameraSector, band: c.cameraBand)
+                        .frame(width: 128, height: 128)
+                        .padding(8)
+                        .background(.ultraThinMaterial, in: Circle())
+                } else {
+                    // the object itself now shows progress (red/yellow/green), so the ring steps aside
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("SURFACE").font(.system(size: 10, weight: .heavy, design: .monospaced)).opacity(0.8)
+                        ProgressView(value: c.surfacePercent ?? 0).tint(.green).frame(width: 120)
+                        Text("red = shoot it").font(.system(size: 10, design: .monospaced)).opacity(0.7)
+                    }
+                    .padding(10)
+                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12))
+                }
                 Spacer()
                 Button { c.requestManualShot() } label: {
                     Circle().strokeBorder(.white, lineWidth: 4)

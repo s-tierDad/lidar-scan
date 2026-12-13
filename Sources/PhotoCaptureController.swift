@@ -126,9 +126,9 @@ final class PhotoCaptureController: NSObject, ObservableObject, ARSessionDelegat
     // MARK: center
 
     /// Ray-casts from the screen center to the subject; falls back to LiDAR depth, then a fixed distance.
-    func setCenter() {
+    func setCenter(at screenPoint: CGPoint? = nil) {
         guard let view = arView, let frame = view.session.currentFrame else { return }
-        let screenMid = CGPoint(x: view.bounds.midX, y: view.bounds.midY)
+        let screenMid = screenPoint ?? CGPoint(x: view.bounds.midX, y: view.bounds.midY)
         var point: SIMD3<Float>?
         if let hit = view.raycast(from: screenMid, allowing: .estimatedPlane, alignment: .any).first {
             let t = hit.worldTransform.columns.3
@@ -522,6 +522,12 @@ final class PhotoCaptureController: NSObject, ObservableObject, ARSessionDelegat
 
     /// Waits for in-flight photos, writes the manifest, stops the camera.
     func finish(completion: @escaping (URL) -> Void) {
+        if let c = coverage.center, let f = arView?.session.currentFrame, !frames.isEmpty {
+            let meshes = f.anchors.compactMap { $0 as? ARMeshAnchor }
+            if !meshes.isEmpty {
+                ScanPreviewBuilder.start(anchors: meshes, center: c, mode: mode, keyframes: frames, folder: folder)
+            }
+        }
         pause()
         // Give a still that is mid-capture time to arrive, then flush the write queue behind it.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [self] in

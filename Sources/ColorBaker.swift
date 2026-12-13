@@ -8,6 +8,23 @@ import simd
 /// and is not hidden behind something closer according to that photo's LiDAR depth map.
 enum ColorBaker {
 
+    /// Depth + confidence for a photo: from memory if complete, else from depth/<name>.bin and conf/<name>.bin.
+    /// (A size mismatch returns empty arrays so occlusion is skipped instead of reading out of range.)
+    static func loadDepth(_ kf: Keyframe, w: Int, h: Int) -> ([Float], [UInt8]) {
+        let n = w * h
+        guard n > 0 else { return ([], []) }
+        if kf.depth.count == n { return (kf.depth, kf.confidence.count == n ? kf.confidence : []) }
+        let scanDir = kf.imageURL.deletingLastPathComponent().deletingLastPathComponent()
+        let base = kf.imageURL.deletingPathExtension().lastPathComponent
+        var depth: [Float] = []
+        if let d = try? Data(contentsOf: scanDir.appendingPathComponent("depth/\(base).bin")), d.count == n * 4 {
+            depth = d.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) }
+        }
+        var conf: [UInt8] = []
+        if let c = try? Data(contentsOf: scanDir.appendingPathComponent("conf/\(base).bin")), c.count == n { conf = [UInt8](c) }
+        return (depth, conf)
+    }
+
     /// Weight exponent. Higher = the single best view dominates (sharper, but visible seams if tracking drifted).
     private static let weightPower: Float = 2.0
 
@@ -38,8 +55,8 @@ enum ColorBaker {
             let worldToCam = simd_inverse(kf.camToWorld)
             let camPos = SIMD3<Float>(kf.camToWorld.columns.3.x, kf.camToWorld.columns.3.y, kf.camToWorld.columns.3.z)
             let pixels = img.pixels
-            let depth = kf.depth
             let dW = kf.depthW, dH = kf.depthH
+            let (depth, conf) = loadDepth(kf, w: dW, h: dH)
             let haveDepth = !depth.isEmpty && dW > 0 && dH > 0
             let fx = kf.fx, fy = kf.fy, cx = kf.cx, cy = kf.cy
 
@@ -70,8 +87,8 @@ enum ColorBaker {
                         let ds = depth[index]
                         if ds.isFinite && ds > 0.05 {
                             reliability = 1
-                            if kf.confidence.count == depth.count {
-                                switch kf.confidence[index] {
+                            if conf.count == depth.count {
+                                switch conf[index] {
                                 case 0: reliability = 0.25
                                 case 1: reliability = 0.75
                                 default: break

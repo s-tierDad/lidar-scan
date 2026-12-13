@@ -17,10 +17,14 @@ struct ScanDetailView: View {
     @State private var confirmDelete = false
     @State private var hasModel = false
     @State private var showSend = false
+    @State private var previewMesh: ScanMesh?
+    @State private var previewStatus: (Double, String)?
+    @State private var previewMode: PreviewColorMode = .photo
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
+                previewSection
                 stats
 
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 4), count: 4), spacing: 4) {
@@ -107,6 +111,48 @@ struct ScanDetailView: View {
             Button("Delete", role: .destructive) { ScanLibrary.delete(scan); onChange(); dismiss() }
         }
         .task { await load() }
+        .task { await watchPreview() }
+    }
+
+    @ViewBuilder
+    private var previewSection: some View {
+        if let m = previewMesh {
+            VStack(alignment: .leading, spacing: 6) {
+                ScanPreviewView(mesh: m, mode: previewMode, wireframe: false)
+                    .frame(height: 320)
+                    .clipShape(RoundedRectangle(cornerRadius: 14))
+                HStack {
+                    Text("Instant preview · \(m.triangleCount.formatted()) triangles · drag to spin, pinch to zoom")
+                        .font(.caption2).foregroundStyle(.secondary)
+                    Spacer()
+                    ShareLink(item: ScanPreviewBuilder.glbURL(scan.folder)) { Image(systemName: "square.and.arrow.up") }
+                }
+                Text("This is the LiDAR mesh coloured from your photos — the PC build is the full-detail version.")
+                    .font(.caption2).foregroundStyle(.secondary)
+            }
+        } else if let p = previewStatus, p.0 < 1 {
+            VStack(alignment: .leading, spacing: 6) {
+                ProgressView(value: p.0) { Text("Building 3-D preview… \(Int(p.0 * 100))%").font(.subheadline.bold()) }
+                Text(p.1).font(.caption).foregroundStyle(.secondary)
+            }
+            .padding().background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 14))
+        } else if let p = previewStatus, p.0 >= 1, p.1 != "done" {
+            Text("No 3-D preview: \(p.1). Tap the object itself when starting, and stay within ~1 m for parts.")
+                .font(.footnote).padding()
+                .background(Color.orange.opacity(0.2), in: RoundedRectangle(cornerRadius: 12))
+        }
+    }
+
+    private func watchPreview() async {
+        for _ in 0..<600 {            // up to ~5 minutes
+            if let m = ScanPreviewBuilder.load(ScanPreviewBuilder.meshURL(scan.folder)) { previewMesh = m; return }
+            previewStatus = ScanPreviewBuilder.progress(scan.folder)
+            if let p = previewStatus, p.0 >= 1, p.1 != "done" { return }
+            if previewStatus == nil, Date().timeIntervalSince(scan.date) > 180 {
+                return                // older scan that never had a preview
+            }
+            try? await Task.sleep(nanoseconds: 500_000_000)
+        }
     }
 
     private var stats: some View {
