@@ -59,6 +59,61 @@ void lsf_mesh_clean(LSMesh *m, float cx, float cy, float cz, float radius,
 
 void lsf_mesh_free(LSMesh *m);
 
+/* ---- photo detail (detail.c): fine surface shape from the sharp photos, guided by the LiDAR mesh ----
+   The LiDAR measures a real point only every ~2 cm at arm's length. Photos resolve a fraction of a millimetre, but
+   only where the surface has visible texture, and their absolute position drifts with small camera-pose errors.
+   So the LiDAR mesh gives position and scale, photo matching adds the fine relief on top, and a vertex moves only
+   where several photo pairs agree.
+
+   Use, after lsf_extract + lsf_mesh_clean:
+     lsf_mesh_subdivide(&mesh, 2, budget);              finer vertices to carry the detail
+     r = lsf_refine_create(mesh.nv);
+     for each reference photo (lsf_pick_neighbours chooses what to match it against):
+         lsf_mesh_depth(...)      -> d0      where the LiDAR mesh is, seen from that photo (ow x oh grid)
+         lsf_stereo_detail(...)   -> detail  depth correction per grid pixel, conf 1 where trusted
+         lsf_refine_add(r, ...)              (one thread at a time)
+     lsf_refine_apply(r, &mesh, ...);  lsf_refine_destroy(r);
+
+   Images are 8-bit grey, all w x h, sensor orientation. k = {fx, fy, cx, cy} for those images.
+   Poses are camera-to-world, 16 floats column-major, like lsf_integrate. */
+typedef struct LSRefine LSRefine;
+
+/* Splits every triangle in four, `levels` times, while the result stays within max_triangles. Returns levels done. */
+int lsf_mesh_subdivide(LSMesh *m, int levels, int max_triangles);
+
+/* Depth (metres along the optical axis, 0 = nothing) of the mesh seen by a camera, on an ow x oh grid with the
+   given intrinsics for that grid. */
+void lsf_mesh_depth(const LSMesh *m, int ow, int oh, float fx, float fy, float cx, float cy,
+                    const float *cam_to_world, float *out);
+
+/* Middle depth of a depth map from lsf_mesh_depth (0 if it shows almost nothing): how far the photo is from what it sees. */
+float lsf_depth_median(const float *depth, int n);
+
+/* For photo `ref` of n (poses = n * 16 floats), picks up to two photos to match against: similar view direction,
+   sideways distance about a fifth of the distance to the point (cx, cy, cz) the photo looks at, from different
+   sides. -1 = none. */
+void lsf_pick_neighbours(const float *poses, int n, int ref, float cx, float cy, float cz, int *n1, int *n2);
+
+/* Matches the reference photo against one or two neighbours around the depth d0 (ow x oh). Writes the depth
+   correction in metres (+ = farther from the camera) with the slow drift removed over patches of about
+   bias_window_m, and conf = 1 where the match is clear. Corrections beyond max_shift are not trusted.
+   The second neighbour may be NULL. Returns how many grid pixels got a correction. */
+int lsf_stereo_detail(const uint8_t *ref, int w, int h, int ref_stride,
+                      float fx, float fy, float cx, float cy, const float *ref_cam_to_world,
+                      const float *d0, int ow, int oh,
+                      const uint8_t *n1, int n1_stride, const float *k1, const float *n1_cam_to_world,
+                      const uint8_t *n2, int n2_stride, const float *k2, const float *n2_cam_to_world,
+                      float max_shift, float bias_window_m, float *detail, uint8_t *conf);
+
+LSRefine *lsf_refine_create(int nv);
+void lsf_refine_destroy(LSRefine *r);
+/* Adds one reference photo's corrections to the vertices it sees (grid intrinsics as for lsf_mesh_depth). */
+int lsf_refine_add(LSRefine *r, const LSMesh *m, const float *d0, const float *detail, const uint8_t *conf,
+                   int ow, int oh, float fx, float fy, float cx, float cy, const float *cam_to_world);
+/* Moves each vertex along its normal by the average correction, if at least min_views photos saw it and they agree
+   to within max_spread (metres). Returns how many vertices moved. */
+int lsf_refine_apply(LSRefine *r, LSMesh *m, int min_views, float max_spread, float max_shift, int smooth_iters);
+
 #ifdef __cplusplus
 }
 #endif

@@ -577,9 +577,12 @@ final class PhotoCaptureController: NSObject, ObservableObject, ARSessionDelegat
         let fusion = self.fusion
         if center != nil {
             ScanPreviewBuilder.begin(folder)
-            fusion.extract(final: true) { mesh in
-                if let m = mesh, m.triangleCount >= 1500 {
-                    ScanPreviewBuilder.saveFused(m, folder: folder, depthFrames: fusion.frames, voxel: fusion.voxel)
+            // LiDAR mesh, then fine surface detail and colour from the photos (PhotoDetail).
+            fusion.extractFinal(keyframes: keyframes,
+                                progress: { p, s in ScanPreviewBuilder.step(folder, p, s) }) { lidar, fine, report in
+                if let m = lidar, m.triangleCount >= 1500 {
+                    ScanPreviewBuilder.saveFused(lidar: m, fine: fine, report: report, keyframes: keyframes,
+                                                 folder: folder, depthFrames: fusion.frames, voxel: fusion.voxel)
                 } else if let c = center, !anchors.isEmpty, !keyframes.isEmpty {
                     ScanPreviewBuilder.start(anchors: anchors, center: c, mode: mode, keyframes: keyframes, folder: folder)
                 } else {

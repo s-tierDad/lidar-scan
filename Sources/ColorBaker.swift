@@ -138,7 +138,8 @@ enum ColorBaker {
 
         // resolve
         progress(0.97, "Finishing colors…")
-        var colors = [SIMD3<UInt8>](repeating: SIMD3<UInt8>(150, 150, 150), count: n)
+        // vertices no photo sees keep the colour they came with (the fused LiDAR-video colour), else grey
+        var colors = mesh.colors.count == n ? mesh.colors : [SIMD3<UInt8>](repeating: SIMD3<UInt8>(150, 150, 150), count: n)
         var has = [Bool](repeating: false, count: n)
         for i in 0..<n {
             let w = acc[i * 4 + 3]

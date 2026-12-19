@@ -21,6 +21,8 @@ struct ScanDetailView: View {
     @State private var previewStatus: (Double, String)?
     @State private var previewMode: PreviewColorMode = .photo
     @State private var previewNote: String?
+    @State private var lidarOnlyMesh: ScanMesh?
+    @State private var showPhotoDetail = true
 
     var body: some View {
         ScrollView {
@@ -119,16 +121,24 @@ struct ScanDetailView: View {
     private var previewSection: some View {
         if let m = previewMesh {
             VStack(alignment: .leading, spacing: 6) {
-                ScanPreviewView(mesh: m, mode: previewMode, wireframe: false)
+                ScanPreviewView(mesh: showPhotoDetail ? m : (lidarOnlyMesh ?? m), mode: previewMode, wireframe: false)
                     .frame(height: 320)
                     .clipShape(RoundedRectangle(cornerRadius: 14))
+                Picker("View", selection: $previewMode) {
+                    ForEach(PreviewColorMode.allCases) { mode in Text(mode.rawValue).tag(mode) }
+                }
+                .pickerStyle(.segmented)
+                if lidarOnlyMesh != nil {
+                    Toggle("Photo detail (off = LiDAR only)", isOn: $showPhotoDetail)
+                        .font(.footnote)
+                }
                 HStack {
                     Text("\(m.triangleCount.formatted()) triangles · drag to spin, pinch to zoom")
                         .font(.caption2).foregroundStyle(.secondary)
                     Spacer()
                     ShareLink(item: ScanPreviewBuilder.glbURL(scan.folder)) { Image(systemName: "square.and.arrow.up") }
                 }
-                Text(previewNote.map { "Built on the phone: \($0). The PC build from the photos is finer still." }
+                Text(previewNote.map { "Built on the phone: \($0). Switch to Shape to judge the surface itself." }
                      ?? "Older scan: Apple's coarse LiDAR mesh coloured from the photos.")
                     .font(.caption2).foregroundStyle(.secondary)
             }
@@ -149,6 +159,7 @@ struct ScanDetailView: View {
         for _ in 0..<600 {            // up to ~5 minutes
             if let m = ScanPreviewBuilder.load(ScanPreviewBuilder.meshURL(scan.folder)) {
                 previewNote = try? String(contentsOf: scan.folder.appendingPathComponent("preview.note"), encoding: .utf8)
+                lidarOnlyMesh = ScanPreviewBuilder.load(ScanPreviewBuilder.lidarMeshURL(scan.folder))
                 previewMesh = m
                 return
             }

@@ -19,22 +19,51 @@ enum ScanPreviewBuilder {
         try? "1|\(why)".write(to: progressURL(folder), atomically: true, encoding: .utf8)
     }
 
-    /// Saves the app's own fused mesh (true colour already in it) as the scan's model.
-    static func saveFused(_ f: FusedMesh, folder: URL, depthFrames: Int, voxel: Float) {
+    /// The LiDAR-only version of a scan that also has photo detail (for the before / after switch).
+    static func lidarMeshURL(_ folder: URL) -> URL { folder.appendingPathComponent("preview_lidar.mesh") }
+
+    static func step(_ folder: URL, _ p: Double, _ s: String) {
+        try? "\(p)|\(s)".write(to: progressURL(folder), atomically: true, encoding: .utf8)
+    }
+
+    private static func scanMesh(_ f: FusedMesh) -> ScanMesh {
+        var mesh = ScanMesh()
+        mesh.positions = f.positions
+        mesh.normals = f.normals
+        mesh.colors = f.colors
+        mesh.classColors = f.colors
+        mesh.indices = f.indices
+        mesh.hasPhotoColor = true
+        return mesh
+    }
+
+    /// Saves the app's own fused mesh as the scan's model. With `fine` (the mesh after PhotoDetail) that one becomes
+    /// the model, painted from the full-resolution photos, and the LiDAR-only mesh is kept beside it for comparison.
+    static func saveFused(lidar: FusedMesh, fine: FusedMesh?, report: PhotoDetail.Report, keyframes: [Keyframe],
+                          folder: URL, depthFrames: Int, voxel: Float) {
         DispatchQueue.global(qos: .userInitiated).async {
-            var mesh = ScanMesh()
-            mesh.positions = f.positions
-            mesh.normals = f.normals
-            mesh.colors = f.colors
-            mesh.classColors = f.colors
-            mesh.indices = f.indices
-            mesh.hasPhotoColor = true
-            try? "0.6|Saving \(mesh.triangleCount) triangles…".write(to: progressURL(folder), atomically: true, encoding: .utf8)
+            var note = "fused from \(depthFrames) LiDAR frames at \(Int((voxel * 1000).rounded())) mm"
+            var mesh = scanMesh(lidar)
+            if let f = fine {
+                try? save(mesh, to: lidarMeshURL(folder))
+                mesh = scanMesh(f)
+                step(folder, 0.6, "Painting the model from the photos…")
+                ColorBaker.bake(&mesh, keyframes: keyframes) { p, s in step(folder, 0.6 + 0.32 * p, s) }
+                mesh.classColors = mesh.colors
+                if report.moved > 0, report.vertices > 0 {
+                    let pct = Int((Double(report.moved) / Double(report.vertices) * 100).rounded())
+                    note += "; surface detail from \(report.photos) photos on \(pct)% of it"
+                } else {
+                    note += "; the photos had too little texture to add surface detail"
+                }
+            } else {
+                try? FileManager.default.removeItem(at: lidarMeshURL(folder))
+            }
+            step(folder, 0.94, "Saving \(mesh.triangleCount) triangles…")
             try? save(mesh, to: meshURL(folder))
             try? MeshExporter.writeGLB(mesh, to: glbURL(folder), includeColors: true)
-            let note = "fused from \(depthFrames) LiDAR frames at \(Int((voxel * 1000).rounded())) mm"
             try? note.write(to: folder.appendingPathComponent("preview.note"), atomically: true, encoding: .utf8)
-            try? "1|done".write(to: progressURL(folder), atomically: true, encoding: .utf8)
+            step(folder, 1, "done")
         }
     }
 

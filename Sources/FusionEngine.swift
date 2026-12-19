@@ -143,6 +143,42 @@ final class FusionEngine {
         }
     }
 
+    /// Final model for a finished scan. First the LiDAR mesh; then, if there are photos, the same mesh split finer
+    /// with surface detail recovered from them (PhotoDetail). completion(lidarOnly, withPhotos, report), main thread.
+    func extractFinal(keyframes: [Keyframe], progress: @escaping (Double, String) -> Void,
+                      completion: @escaping (FusedMesh?, FusedMesh?, PhotoDetail.Report) -> Void) {
+        guard radius > 0 else { completion(nil, nil, PhotoDetail.Report()); return }
+        extracting = true
+        let c = center, r = radius, object = mode == .object
+        queue.async { [weak self] in
+            guard let self = self else { return }
+            var lidarOnly: FusedMesh?
+            var withPhotos: FusedMesh?
+            var report = PhotoDetail.Report()
+            if let h = self.handle {
+                var m = LSMesh()
+                if lsf_extract(h, 4.0, &m) > 0 {
+                    lsf_mesh_clean(&m, c.x, c.y, c.z, r, 1,
+                                   object ? 0.012 : 0.08,
+                                   object ? 0.03 : 1.5,
+                                   object ? 0.0004 : 0.02)
+                    if m.nt > 0 {
+                        lidarOnly = Self.convert(m)
+                        if m.nt >= 1500, keyframes.count >= 3 {
+                            report = PhotoDetail.refine(&m, keyframes: keyframes, object: object, progress: progress)
+                            if report.levels > 0 || report.moved > 0 { withPhotos = Self.convert(m) }
+                        }
+                    }
+                }
+                lsf_mesh_free(&m)
+            }
+            DispatchQueue.main.async {
+                self.extracting = false
+                completion(lidarOnly, withPhotos, report)
+            }
+        }
+    }
+
     private static func convert(_ m: LSMesh) -> FusedMesh {
         let nv = Int(m.nv), ni = Int(m.nt) * 3
         var f = FusedMesh()

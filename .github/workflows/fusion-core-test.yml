@@ -3,18 +3,20 @@ name: Fusion core test
 on:
   push:
     branches: [main]
-    paths: ['Sources/Fusion/**', 'pc/test_fusion.py', '.github/workflows/fusion-core-test.yml']
+    paths: ['Sources/Fusion/**', 'pc/test_fusion.py', 'pc/test_detail.py', 'pc/sim_scene.c', '.github/workflows/fusion-core-test.yml']
   workflow_dispatch:
 
 jobs:
   fusion:
     runs-on: ubuntu-22.04
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - run: python -m pip install numpy scipy
+      - run: python -m pip install numpy scipy pillow
       - name: Simulated object scan -> mesh accuracy
         run: python pc/test_fusion.py
+      - name: Simulated scan with fine relief -> photo detail must improve it, never worsen it
+        run: python pc/test_detail.py

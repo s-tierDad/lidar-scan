@@ -20,6 +20,23 @@ v4 fuses the **raw LiDAR depth frames** itself (`Sources/Fusion/fusion.c`, calle
 about 0.4 mm average error and 99% of the surface within 6 mm. Real LiDAR is rougher than the simulation, so expect a few
 millimetres on a real part. The photo set for RealityScan on the PC is still captured alongside and stays the highest-detail route.
 
+## Photo detail: the camera sharpens what the LiDAR can't resolve (v4.1)
+The LiDAR only measures a real point about every 2 cm at arm's length; everything finer in its depth map is filled in.
+The photos see far finer than that. So when a scan is finished (`Sources/Fusion/detail.c`, called from `PhotoDetail.swift`):
+- the LiDAR mesh is split finer (about 1 mm between points on a part);
+- each photo is matched patch by patch against two neighbouring photos, searching a few millimetres either side of the
+  LiDAR surface, which pins the surface down to a fraction of a millimetre **where it has visible texture**;
+- the LiDAR keeps the overall position and scale (the slow drift stereo gets from small camera-tracking errors is removed);
+- a point only moves if several photo pairs agree; plain paint, bare shiny metal or blurry photos leave the LiDAR surface alone;
+- the model is then painted from the full-resolution photos instead of the video frames.
+
+On the result screen, **Shape** shows the bare surface, and the **Photo detail** switch flips between LiDAR-only and
+LiDAR + photos so you can see exactly what the camera added.
+
+`python pc/test_detail.py` runs the same C code on a simulated scan with ribs, bosses and grooves 1.2-4 mm high and a LiDAR
+that only resolves ~2 cm: error on the relief drops from 0.67 to 0.42 mm, on plain faces and edges from 0.44 to 0.22 mm,
+and untextured parts are left untouched. Real surfaces and real tracking are harder than the simulation.
+
 ## Measure
 Tape measure on the LiDAR. Each point is the median of about 12 frames of depth at the reticle, with outliers dropped.
 Chain as many points as you like. Each segment shows its length **± its measured spread**, and the total is shown at the top.

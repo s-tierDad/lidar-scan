@@ -3,12 +3,12 @@ import SceneKit
 
 enum PreviewColorMode: String, CaseIterable, Identifiable {
     case photo = "Photo"
-    case surface = "Surface"
+    case surface = "Shape"
     var id: String { rawValue }
 }
 
 /// Orbit / pinch / pan preview of the finished scan. Photo mode shows baked camera colour unlit (like the photos);
-/// Surface mode shows ARKit's wall/floor/ceiling classes with shading.
+/// Shape mode shows the bare surface in plain grey with lighting, so relief and edges are easy to judge.
 struct ScanPreviewView: UIViewRepresentable {
     let mesh: ScanMesh
     let mode: PreviewColorMode
@@ -16,6 +16,7 @@ struct ScanPreviewView: UIViewRepresentable {
 
     final class Coordinator {
         var builtMode: PreviewColorMode?
+        var builtVertices = -1
         var meshNode: SCNNode?
         var ambient: SCNNode?
     }
@@ -73,10 +74,12 @@ struct ScanPreviewView: UIViewRepresentable {
     private func apply(to view: SCNView, coordinator: Coordinator) {
         guard let node = coordinator.meshNode else { return }
 
-        if coordinator.builtMode != mode {
-            let colors = (mode == .photo) ? mesh.colors : mesh.classColors
+        if coordinator.builtMode != mode || coordinator.builtVertices != mesh.vertexCount {
+            let grey = [SIMD3<UInt8>](repeating: SIMD3<UInt8>(205, 205, 205), count: mesh.vertexCount)
+            let colors = (mode == .photo && mesh.colors.count == mesh.vertexCount) ? mesh.colors : grey
             node.geometry = Self.makeGeometry(mesh: mesh, colors: colors)
             coordinator.builtMode = mode
+            coordinator.builtVertices = mesh.vertexCount
         }
 
         let photo = (mode == .photo)
