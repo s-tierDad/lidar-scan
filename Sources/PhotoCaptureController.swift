@@ -34,12 +34,15 @@ final class PhotoCaptureController: NSObject, ObservableObject, ARSessionDelegat
     private lazy var debugLink = DebugLink(scanName: folder.lastPathComponent)
     private var lastDebug: TimeInterval = 0
     private var lastTracking = "starting"
-    @Published var showMesh = false {
-        didSet {
-            if showMesh { arView?.debugOptions.insert(.showSceneUnderstanding) }
-            else { arView?.debugOptions.remove(.showSceneUnderstanding) }
-        }
-    }
+    /// Our own fine mesh fused from raw LiDAR depth (replaces ARKit's coarse, sagging mesh).
+    let fusion: FusionEngine
+    @Published var fusedTriangles = 0
+    private var fusedSnapshot: CoverageSurface.Snapshot?
+    private let fusedID = UUID()
+    private var lastIntegrate: TimeInterval = 0
+    private var centerSetTime: TimeInterval = 0
+    private var arkitFallback = false          // true only if our fusion produced nothing
+    private var liveInterval: TimeInterval = 1.2
     let surface: CoverageSurface
     private var lastSurfaceRefresh: TimeInterval = 0
     private var photoViews: [CoverageSurface.PhotoView] = []   // every photo, so ones taken before Set Center count too
@@ -82,6 +85,7 @@ final class PhotoCaptureController: NSObject, ObservableObject, ARSessionDelegat
         self.mode = mode
         self.folder = try ScanStore.makeScanFolder(label: mode == .object ? "Object" : "Equipment")
         self.surface = CoverageSurface(mode: mode)
+        self.fusion = FusionEngine(mode: mode)
         super.init()
         coverage = CoverageMap(mode: mode)
         for sub in ["images", "depth", "conf"] {
@@ -97,7 +101,9 @@ final class PhotoCaptureController: NSObject, ObservableObject, ARSessionDelegat
         guard ARWorldTrackingConfiguration.isSupported else { warning = "This device can't run AR tracking."; return }
         let config = ARWorldTrackingConfiguration()
         // The video format whose high-resolution stills are the sharpest this phone offers.
-        if let fmt = ARWorldTrackingConfiguration.recommendedVideoFormatForHighResolutionFrameCapturing {
+        // (Only if it is 4:3 like the LiDAR depth map, so depth and picture line up exactly.)
+        if let fmt = ARWorldTrackingConfiguration.recommendedVideoFormatForHighResolutionFrameCapturing,
+           abs(fmt.imageResolution.width / fmt.imageResolution.height - 4.0 / 3.0) < 0.02 {
             config.videoFormat = fmt
         }
         if ARWorldTrackingConfiguration.supportsFrameSemantics(.sceneDepth) {
@@ -105,10 +111,8 @@ final class PhotoCaptureController: NSObject, ObservableObject, ARSessionDelegat
         } else {
             warning = "No LiDAR on this phone — photos still work, but scale will be estimated."
         }
-        if ARWorldTrackingConfiguration.supportsSceneReconstruction(.meshWithClassification) {
-            config.sceneReconstruction = .meshWithClassification   // classes let the paint skip floor/walls
-        } else if ARWorldTrackingConfiguration.supportsSceneReconstruction(.mesh) {
-            config.sceneReconstruction = .mesh
+        if ARWorldTrackingConfiguration.supportsSceneReconstruction(.mesh) {
+            config.sceneReconstruction = .mesh            // safety net only: used if our own fusion has no surface
         }
         config.planeDetection = [.horizontal, .vertical]
         config.isAutoFocusEnabled = true
@@ -154,7 +158,12 @@ final class PhotoCaptureController: NSObject, ObservableObject, ARSessionDelegat
             coverage.record(camera: SIMD3(m.columns.3.x, m.columns.3.y, m.columns.3.z),
                             forward: -SIMD3(m.columns.2.x, m.columns.2.y, m.columns.2.z))
         }
-        for v in photoViews { repaintSurface(frame: frame, photo: v) }
+        fusion.setBounds(center: c)
+        centerSetTime = CACurrentMediaTime()
+        // Photos taken before the centre was set get their credit as soon as the surface exists.
+        for v in photoViews {
+            surface.update(snapshot: CoverageSurface.Snapshot(anchors: []), newPhoto: v, on: arView) { _ in }
+        }
         refreshUI(pos: pos, force: true)
     }
 
@@ -237,9 +246,38 @@ final class PhotoCaptureController: NSObject, ObservableObject, ARSessionDelegat
             lastDebug = t
             sendDebug(frame: frame, pos: pos)
         }
-        if centerSet, paintOn, t - lastSurfaceRefresh > 1.0 {
+        // Fuse this frame's LiDAR depth into our own fine mesh (~10 per second, only while tracking is solid
+        // and the phone isn't swinging fast, so smeared frames never get baked in).
+        if centerSet, t - lastIntegrate > 0.09, linSpeed < 1.0, angSpeed < 1.2,
+           case .normal = frame.camera.trackingState {
+            lastIntegrate = t
+            fusion.integrate(frame)
+        }
+        if centerSet, t - lastSurfaceRefresh > liveInterval {
             lastSurfaceRefresh = t
-            repaintSurface(frame: frame, photo: nil)
+            refreshLiveMesh(frame: frame)
+        }
+    }
+
+    /// Pulls the current fused mesh and repaints coverage on it. Falls back to ARKit's mesh only if
+    /// the fusion has produced nothing after a couple of seconds.
+    private func refreshLiveMesh(frame: ARFrame) {
+        fusion.extract(final: false) { [weak self] mesh in
+            guard let self = self else { return }
+            if let m = mesh, m.triangleCount >= 100 {
+                self.fusedTriangles = m.triangleCount
+                self.arkitFallback = false
+                self.liveInterval = 1.2 + Double(m.triangleCount) / 150_000      // big scenes refresh less often
+                let snap = CoverageSurface.Snapshot(anchors: [(id: self.fusedID, pos: m.positions, nrm: m.normals, faces: m.indices)])
+                self.fusedSnapshot = snap
+                guard self.paintOn else { return }
+                self.surface.update(snapshot: snap, newPhoto: nil, on: self.arView) { [weak self] pct in
+                    self?.surfacePercent = pct
+                }
+            } else if self.fusedSnapshot == nil, CACurrentMediaTime() - self.centerSetTime > 4 {
+                self.arkitFallback = true
+                if self.paintOn { self.repaintSurface(frame: self.arView?.session.currentFrame, photo: nil) }
+            }
         }
     }
 
@@ -252,6 +290,8 @@ final class PhotoCaptureController: NSObject, ObservableObject, ARSessionDelegat
             "meshAnchors": frame.anchors.filter { $0 is ARMeshAnchor }.count,
             "facesSeen": st.facesSeen, "facesKept": st.facesKept, "facesSkippedClass": st.facesSkippedClass,
             "facesFar": st.facesFar, "exposureLocked": exposureLocked, "still": stillResolution,
+            "fusionFrames": fusion.frames, "fusionBlocks": fusion.blocks, "fusionTris": fusedTriangles,
+            "fusionAspectSkip": fusion.skippedAspect, "usingFusion": fusedSnapshot != nil,
             "linSpeed": linSpeed, "angSpeed": angSpeed, "hot": DeviceProfile.isHot,
             "light": frame.lightEstimate?.ambientIntensity ?? -1,
             "rollDeg": attitude.rollDeg ?? 999, "elevationDeg": attitude.elevationDeg ?? 999
@@ -262,6 +302,15 @@ final class PhotoCaptureController: NSObject, ObservableObject, ARSessionDelegat
 
     /// Re-colours the subject's mesh; with a photo, first credits what that photo saw.
     private func repaintSurface(frame: ARFrame?, photo: CoverageSurface.PhotoView?) {
+        if let snap = fusedSnapshot {
+            surface.update(snapshot: snap, newPhoto: photo, on: arView) { [weak self] pct in self?.surfacePercent = pct }
+            return
+        }
+        guard arkitFallback else {
+            // Fused surface not ready yet: just remember the photo; it is credited once the surface exists.
+            if let p = photo { surface.update(snapshot: CoverageSurface.Snapshot(anchors: []), newPhoto: p, on: arView) { _ in } }
+            return
+        }
         guard let c = coverage.center, let f = frame ?? arView?.session.currentFrame else { return }
         let meshes = f.anchors.compactMap { $0 as? ARMeshAnchor }
         guard !meshes.isEmpty else { return }
@@ -522,10 +571,20 @@ final class PhotoCaptureController: NSObject, ObservableObject, ARSessionDelegat
 
     /// Waits for in-flight photos, writes the manifest, stops the camera.
     func finish(completion: @escaping (URL) -> Void) {
-        if let c = coverage.center, let f = arView?.session.currentFrame, !frames.isEmpty {
-            let meshes = f.anchors.compactMap { $0 as? ARMeshAnchor }
-            if !meshes.isEmpty {
-                ScanPreviewBuilder.start(anchors: meshes, center: c, mode: mode, keyframes: frames, folder: folder)
+        // Final model: our fused mesh; ARKit's mesh only if the fusion has nothing usable.
+        let anchors = arView?.session.currentFrame?.anchors.compactMap { $0 as? ARMeshAnchor } ?? []
+        let keyframes = frames, folder = self.folder, mode = self.mode, center = coverage.center
+        let fusion = self.fusion
+        if center != nil {
+            ScanPreviewBuilder.begin(folder)
+            fusion.extract(final: true) { mesh in
+                if let m = mesh, m.triangleCount >= 1500 {
+                    ScanPreviewBuilder.saveFused(m, folder: folder, depthFrames: fusion.frames, voxel: fusion.voxel)
+                } else if let c = center, !anchors.isEmpty, !keyframes.isEmpty {
+                    ScanPreviewBuilder.start(anchors: anchors, center: c, mode: mode, keyframes: keyframes, folder: folder)
+                } else {
+                    ScanPreviewBuilder.fail(folder, "No LiDAR surface was captured near the subject")
+                }
             }
         }
         pause()

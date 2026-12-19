@@ -36,6 +36,8 @@ final class MeasureController: NSObject, ObservableObject, ARSessionDelegate {
     private var liveLine: ModelEntity?
     private var smoothed: SIMD3<Float>?
     private var lastFuse: TimeInterval = 0
+    private var movedSinceDraw: Float = 0
+    private var lastDraw: TimeInterval = 0
     @Published var snapped = false
 
     func start(_ v: ARView) {
@@ -143,8 +145,15 @@ final class MeasureController: NSObject, ObservableObject, ARSessionDelegate {
             points[i].offset += (q - p) * k
             points[i].variance = max(points[i].variance * (1 - k), 0.0015 * 0.0015)
             points[i].views += 1
+            movedSinceDraw = max(movedSinceDraw, simd_length((q - p) * k))
         }
-        rebuild()
+        // Redraw the 3-D markers only when a point really moved (and at most ~4 times a second):
+        // rebuilding every entity 15 times a second made the lines shimmer and wasted battery.
+        if movedSinceDraw > 0.0003, frame.timestamp - lastDraw > 0.25 {
+            movedSinceDraw = 0
+            lastDraw = frame.timestamp
+            rebuild()
+        }
     }
 
     /// Reticle hit: LiDAR depth at screen centre (5×5 median, confident pixels only), then mesh/plane ray-cast.

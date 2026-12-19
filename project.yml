@@ -11,6 +11,8 @@ settings:
     CURRENT_PROJECT_VERSION: "20"
     PRODUCT_BUNDLE_IDENTIFIER: com.nomad.lidarscan
     TARGETED_DEVICE_FAMILY: "1,2"
+    SWIFT_OBJC_BRIDGING_HEADER: Sources/LidarScan-Bridging-Header.h
+    GCC_OPTIMIZATION_LEVEL: "3"          # the C fusion core is the hot loop
 targets:
   LidarScan:
     type: application
@@ -26,8 +28,8 @@ targets:
       path: Sources/Info.plist
       properties:
         CFBundleDisplayName: LiDAR Scan
-        CFBundleShortVersionString: "3.6.0"
-        CFBundleVersion: "36"
+        CFBundleShortVersionString: "4.0.0"
+        CFBundleVersion: "40"
         CFBundleName: LidarScan
         UILaunchScreen: {}
         NSCameraUsageDescription: The camera and LiDAR scanner are used to capture a 3D scan of your surroundings.

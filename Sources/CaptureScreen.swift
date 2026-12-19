@@ -176,6 +176,9 @@ private struct Overlay: View {
                         Text("SURFACE").font(.system(size: 10, weight: .heavy, design: .monospaced)).opacity(0.8)
                         ProgressView(value: c.surfacePercent ?? 0).tint(.green).frame(width: 120)
                         Text("red = shoot it").font(.system(size: 10, design: .monospaced)).opacity(0.7)
+                        if c.fusedTriangles > 0 {
+                            Text("MESH \(c.fusedTriangles / 1000)k ▲").font(.system(size: 10, weight: .bold, design: .monospaced)).opacity(0.8)
+                        }
                     }
                     .padding(10)
                     .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12))
@@ -199,11 +202,6 @@ private struct Overlay: View {
                             Text("\(Int((c.surfacePercent ?? c.coverage.score) * 100))%")
                                 .font(.title3.bold().monospacedDigit())
                             Text(c.surfacePercent == nil ? "ring" : "surface").font(.caption2).opacity(0.8)
-                        }
-                        Button { c.showMesh.toggle() } label: {
-                            Label(c.showMesh ? "Mesh on" : "Mesh off", systemImage: "square.grid.3x3")
-                                .font(.caption2.bold()).padding(.horizontal, 8).padding(.vertical, 6)
-                                .background(c.showMesh ? Color.cyan.opacity(0.7) : Color.gray.opacity(0.6), in: Capsule())
                         }
                         Button { c.paintOn.toggle() } label: {
                             Label(c.paintOn ? "Paint on" : "Paint off", systemImage: c.paintOn ? "paintbrush.fill" : "paintbrush")

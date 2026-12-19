@@ -20,6 +20,7 @@ struct ScanDetailView: View {
     @State private var previewMesh: ScanMesh?
     @State private var previewStatus: (Double, String)?
     @State private var previewMode: PreviewColorMode = .photo
+    @State private var previewNote: String?
 
     var body: some View {
         ScrollView {
@@ -122,12 +123,13 @@ struct ScanDetailView: View {
                     .frame(height: 320)
                     .clipShape(RoundedRectangle(cornerRadius: 14))
                 HStack {
-                    Text("Instant preview · \(m.triangleCount.formatted()) triangles · drag to spin, pinch to zoom")
+                    Text("\(m.triangleCount.formatted()) triangles · drag to spin, pinch to zoom")
                         .font(.caption2).foregroundStyle(.secondary)
                     Spacer()
                     ShareLink(item: ScanPreviewBuilder.glbURL(scan.folder)) { Image(systemName: "square.and.arrow.up") }
                 }
-                Text("This is the LiDAR mesh coloured from your photos — the PC build is the full-detail version.")
+                Text(previewNote.map { "Built on the phone: \($0). The PC build from the photos is finer still." }
+                     ?? "Older scan: Apple's coarse LiDAR mesh coloured from the photos.")
                     .font(.caption2).foregroundStyle(.secondary)
             }
         } else if let p = previewStatus, p.0 < 1 {
@@ -145,7 +147,11 @@ struct ScanDetailView: View {
 
     private func watchPreview() async {
         for _ in 0..<600 {            // up to ~5 minutes
-            if let m = ScanPreviewBuilder.load(ScanPreviewBuilder.meshURL(scan.folder)) { previewMesh = m; return }
+            if let m = ScanPreviewBuilder.load(ScanPreviewBuilder.meshURL(scan.folder)) {
+                previewNote = try? String(contentsOf: scan.folder.appendingPathComponent("preview.note"), encoding: .utf8)
+                previewMesh = m
+                return
+            }
             previewStatus = ScanPreviewBuilder.progress(scan.folder)
             if let p = previewStatus, p.0 >= 1, p.1 != "done" { return }
             if previewStatus == nil, Date().timeIntervalSince(scan.date) > 180 {

@@ -1,0 +1,20 @@
+name: Fusion core test
+# Compiles the phone's C reconstruction core on Linux and scores it on a simulated noisy LiDAR scan.
+on:
+  push:
+    branches: [main]
+    paths: ['Sources/Fusion/**', 'pc/test_fusion.py', '.github/workflows/fusion-core-test.yml']
+  workflow_dispatch:
+
+jobs:
+  fusion:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install numpy scipy
+      - name: Simulated object scan -> mesh accuracy
+        run: python pc/test_fusion.py

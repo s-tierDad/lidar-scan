@@ -6,6 +6,20 @@ Every release has two files with the version in the name:
 - **LiDAR-Scan-PC-Setup-vX.Y.Z.exe**: the PC app. Double-click to install (no admin needed). It adds the
   **LiDAR Scan Receiver** and **Build Model (drop scan here)** desktop icons.
 
+## How the scanner builds its mesh (v4)
+Up to v3 the app showed and saved **ARKit's built-in mesh**. That mesh is made for occlusion and physics: it is coarse and
+heavily smoothed, so parts and machinery came out rounded and sagging, as if the surfaces were collapsing.
+
+v4 fuses the **raw LiDAR depth frames** itself (`Sources/Fusion/fusion.c`, called from `FusionEngine.swift`):
+- about 10 depth frames a second go into a sparse voxel grid (4 mm for objects, 2 cm for big equipment);
+- low-confidence pixels and pixels on depth edges are skipped, so edges aren't smeared together;
+- marching cubes turns the grid into the mesh you see painted while scanning and the coloured model at the end;
+- the bench or ground the subject stands on and loose fragments are removed automatically.
+
+`python pc/test_fusion.py` runs the same C code on a simulated noisy scan (box, cylinder, ball, 8 mm plate on a bench):
+about 0.4 mm average error and 99% of the surface within 6 mm. Real LiDAR is rougher than the simulation, so expect a few
+millimetres on a real part. The photo set for RealityScan on the PC is still captured alongside and stays the highest-detail route.
+
 ## Measure
 Tape measure on the LiDAR. Each point is the median of about 12 frames of depth at the reticle, with outliers dropped.
 Chain as many points as you like. Each segment shows its length **± its measured spread**, and the total is shown at the top.
