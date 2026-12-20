@@ -101,7 +101,9 @@ enum PhotoDetail {
         }
 
         let maxShift: Float = object ? 0.006 : 0.03       // biggest correction trusted
-        let window: Float = object ? 0.05 : 0.25          // stereo drift is removed over patches this size
+        // Stereo drift is removed over patches this size. Newer iPhones project few laser dots (about 5 cm apart at arm's
+        // length), so anything smaller than this is better judged by the photos than by the LiDAR.
+        let window: Float = object ? 0.10 : 0.50
         let spread: Float = object ? 0.0012 : 0.006       // photos must agree this closely
         let passes = 2
         let lock = NSLock()

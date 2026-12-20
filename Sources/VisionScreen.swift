@@ -12,6 +12,7 @@ struct VisionScreen: View {
             HUD(r: r, onClose: onClose)
         }
         .statusBarHidden()
+        .sheet(item: $r.snapshot) { snap in SnapshotSheet(url: snap.url) }
         .onAppear { r.run(); UIApplication.shared.isIdleTimerDisabled = true }
         .onDisappear { r.pause(); UIApplication.shared.isIdleTimerDisabled = false }
     }
@@ -44,9 +45,15 @@ private struct HUD: View {
                 Text("\(r.fps) FPS").font(.system(size: 11, weight: .bold, design: .monospaced))
                     .padding(.horizontal, 8).padding(.vertical, 4)
                     .overlay(RoundedRectangle(cornerRadius: 4).stroke(accent.opacity(0.6), lineWidth: 1))
+                Button { r.requestSnapshot() } label: {
+                    Image(systemName: "camera").frame(width: 40, height: 40).background(.black.opacity(0.45), in: Circle())
+                }
                 Button { r.hapticsOn.toggle() } label: {
-                    Image(systemName: r.hapticsOn ? "iphone.radiowaves.left.and.right" : "iphone.slash")
-                        .frame(width: 40, height: 40).background(.black.opacity(0.45), in: Circle())
+                    VStack(spacing: 1) {
+                        Image(systemName: r.hapticsOn ? "iphone.radiowaves.left.and.right" : "iphone.slash").font(.system(size: 13))
+                        Text(r.hapticsOn ? "BUZZ" : "QUIET").font(.system(size: 8, weight: .heavy, design: .monospaced))
+                    }
+                    .frame(width: 44, height: 40).background(.black.opacity(0.45), in: RoundedRectangle(cornerRadius: 10))
                 }
             }
             .padding(.horizontal).padding(.top, 8)
@@ -124,6 +131,26 @@ private struct HUD: View {
             .padding(.vertical, 12)
         }
         .foregroundStyle(.white)
+    }
+}
+
+/// Shows a saved Vision picture and offers to share or save it.
+private struct SnapshotSheet: View {
+    let url: URL
+    @Environment(\.dismiss) private var dismiss
+    var body: some View {
+        VStack(spacing: 16) {
+            if let img = UIImage(contentsOfFile: url.path) {
+                Image(uiImage: img).resizable().scaledToFit().clipShape(RoundedRectangle(cornerRadius: 12))
+            }
+            ShareLink(item: url) {
+                Label("Share or save this picture", systemImage: "square.and.arrow.up")
+                    .frame(maxWidth: .infinity).padding(.vertical, 10)
+            }
+            .buttonStyle(.borderedProminent)
+            Button("Close") { dismiss() }
+        }
+        .padding()
     }
 }
 

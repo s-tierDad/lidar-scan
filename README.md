@@ -20,6 +20,12 @@ v4 fuses the **raw LiDAR depth frames** itself (`Sources/Fusion/fusion.c`, calle
 about 0.4 mm average error and 99% of the surface within 6 mm. Real LiDAR is rougher than the simulation, so expect a few
 millimetres on a real part. The photo set for RealityScan on the PC is still captured alongside and stays the highest-detail route.
 
+## Thin parts keep both faces (v4.2)
+A depth frame used to write up to 14 mm *behind* every surface it saw. On a plate, flange or guard thinner than that, the
+front view overwrote the space in front of the back face, so thin parts came out eaten away or bulged. A frame now reaches
+only two voxels (8 mm on parts) behind a surface. On the simulated 8 mm plate the error dropped from 1.5 mm to 0.5 mm, and
+the whole LiDAR-only model from 0.69 mm to 0.53 mm average.
+
 ## Photo detail: the camera sharpens what the LiDAR can't resolve (v4.1)
 The LiDAR only measures a real point about every 2 cm at arm's length; everything finer in its depth map is filled in.
 The photos see far finer than that. So when a scan is finished (`Sources/Fusion/detail.c`, called from `PhotoDetail.swift`):
@@ -34,7 +40,7 @@ On the result screen, **Shape** shows the bare surface, and the **Photo detail**
 LiDAR + photos so you can see exactly what the camera added.
 
 `python pc/test_detail.py` runs the same C code on a simulated scan with ribs, bosses and grooves 1.2-4 mm high and a LiDAR
-that only resolves ~2 cm: error on the relief drops from 0.67 to 0.42 mm, on plain faces and edges from 0.44 to 0.22 mm,
+that only resolves ~2 cm: error on the relief drops from 0.65 to 0.44 mm, on plain faces and edges from 0.48 to 0.28 mm,
 and untextured parts are left untouched. Real surfaces and real tracking are harder than the simulation.
 
 ## Measure

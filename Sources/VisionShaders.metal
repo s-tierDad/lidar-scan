@@ -115,12 +115,8 @@ fragment float4 visionFragment(VOut in [[stage_in]],
     float2 viewUV = in.pos.xy / u.viewSize;
     float2 uv = (u.viewToImage * float3(viewUV, 1)).xy;
 
-    // camera colour (BT.601 full range, as ARKit delivers it)
+    // camera brightness
     float y = texY.sample(s, uv).r;
-    float2 cbcr = texCbCr.sample(s, uv).rg - 0.5;
-    float3 rgb = saturate(float3(y + 1.402 * cbcr.y,
-                                 y - 0.344136 * cbcr.x - 0.714136 * cbcr.y,
-                                 y + 1.772 * cbcr.x));
     float lum = y;
 
     // depth + local geometry

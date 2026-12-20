@@ -134,8 +134,9 @@ final class PhotoCaptureController: NSObject, ObservableObject, ARSessionDelegat
     func setCenter(at screenPoint: CGPoint? = nil) {
         guard let view = arView, let frame = view.session.currentFrame else { return }
         let screenMid = screenPoint ?? CGPoint(x: view.bounds.midX, y: view.bounds.midY)
-        var point: SIMD3<Float>?
-        if let hit = view.raycast(from: screenMid, allowing: .estimatedPlane, alignment: .any).first {
+        // First choice: what the LiDAR measures right under the finger (the object itself, not a plane behind it).
+        var point: SIMD3<Float>? = lidarPoint(atScreen: screenMid, in: view, frame: frame)
+        if point == nil, let hit = view.raycast(from: screenMid, allowing: .estimatedPlane, alignment: .any).first {
             let t = hit.worldTransform.columns.3
             point = SIMD3(t.x, t.y, t.z)
         }
@@ -187,6 +188,44 @@ final class PhotoCaptureController: NSObject, ObservableObject, ARSessionDelegat
         } catch {
             warning = "Couldn't change exposure lock."
         }
+    }
+
+    /// The world point the LiDAR sees at a screen position; nil if there is no solid reading there.
+    private func lidarPoint(atScreen p: CGPoint, in view: ARView, frame: ARFrame) -> SIMD3<Float>? {
+        guard let sd = frame.sceneDepth, view.bounds.width > 1, view.bounds.height > 1 else { return nil }
+        let depth = sd.depthMap
+        guard CVPixelBufferGetPixelFormatType(depth) == kCVPixelFormatType_DepthFloat32 else { return nil }
+        // Screen position -> position in the camera picture (0...1): the inverse of how ARKit lays the picture on screen.
+        let orientation = view.window?.windowScene?.interfaceOrientation ?? .portrait
+        let toView = frame.displayTransform(for: orientation, viewportSize: view.bounds.size)
+        let n = CGPoint(x: p.x / view.bounds.width, y: p.y / view.bounds.height).applying(toView.inverted())
+        guard n.x > 0.03, n.x < 0.97, n.y > 0.03, n.y < 0.97 else { return nil }
+        CVPixelBufferLockBaseAddress(depth, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(depth, .readOnly) }
+        guard let base = CVPixelBufferGetBaseAddress(depth) else { return nil }
+        let w = CVPixelBufferGetWidth(depth), h = CVPixelBufferGetHeight(depth)
+        let row = CVPixelBufferGetBytesPerRow(depth)
+        guard w > 16, h > 16 else { return nil }
+        let px = min(w - 4, max(3, Int(n.x * CGFloat(w)))), py = min(h - 4, max(3, Int(n.y * CGFloat(h))))
+        var vals: [Float] = []
+        for y in (py - 3)...(py + 3) {
+            let line = (base + y * row).assumingMemoryBound(to: Float32.self)
+            for x in (px - 3)...(px + 3) where line[x].isFinite && line[x] > 0.1 { vals.append(line[x]) }
+        }
+        guard vals.count >= 12 else { return nil }
+        vals.sort()
+        let d = vals[vals.count / 4]                 // towards the near side: the object, not what is behind it
+        // Picture position -> ray in the camera -> world.
+        let cam = frame.camera
+        let res = cam.imageResolution
+        let K = cam.intrinsics
+        let u = Float(n.x) * Float(res.width), v = Float(n.y) * Float(res.height)
+        let local = SIMD4<Float>((u - K[2][0]) / K[0][0] * d, -(v - K[2][1]) / K[1][1] * d, -d, 1)
+        let world = cam.transform * local
+        let point = SIMD3<Float>(world.x, world.y, world.z)
+        // Use it only if it really lies under the finger when drawn back on screen.
+        guard let back = view.project(point), hypot(back.x - p.x, back.y - p.y) < 44 else { return nil }
+        return point
     }
 
     private func centerDepth(_ frame: ARFrame) -> Float? {

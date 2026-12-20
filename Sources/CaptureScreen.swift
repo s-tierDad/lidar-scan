@@ -114,25 +114,27 @@ private struct Overlay: View {
                 Spacer()
                 VStack(spacing: 2) {
                     Text("\(c.photoCount) photos").font(.headline.monospacedDigit())
-                    Text(c.rejectedBlurry > 0 ? "\(c.rejectedBlurry) blurry skipped" : (c.stillResolution.isEmpty ? mode.title : c.stillResolution))
+                    Text(c.rejectedBlurry > 0 ? "\(c.rejectedBlurry) blurry skipped"
+                         : (c.autoShutter ? "taken automatically" : "manual: tap the round button"))
                         .font(.caption2).foregroundStyle(.secondary)
                 }
                 .padding(.horizontal, 14).padding(.vertical, 6)
                 .background(.ultraThinMaterial, in: Capsule())
                 Spacer()
-                if DebugLink.available {
-                    Button { c.liveToPC.toggle() } label: {
-                        Text(c.liveToPC ? "LIVE→PC ●" : "LIVE→PC").font(.caption.bold()).padding(10)
-                            .background(c.liveToPC ? Color.red.opacity(0.85) : Color.gray.opacity(0.6), in: Capsule())
+                Menu {
+                    Toggle(isOn: $c.autoShutter) { Label("Take photos automatically", systemImage: "camera") }
+                    Toggle(isOn: Binding(get: { c.exposureLocked }, set: { c.setExposureLock($0) })) {
+                        Label("Lock exposure and colour", systemImage: "lock")
                     }
-                }
-                Button { c.setExposureLock(!c.exposureLocked) } label: {
-                    Text(c.exposureLocked ? "AE·WB 🔒" : "AE·WB").font(.caption.bold()).padding(10)
-                        .background(c.exposureLocked ? Color.yellow.opacity(0.8) : Color.gray.opacity(0.6), in: Capsule())
-                }
-                Button { c.autoShutter.toggle() } label: {
-                    Text(c.autoShutter ? "AUTO" : "MANUAL").font(.caption.bold()).padding(10)
-                        .background(c.autoShutter ? Color.green.opacity(0.8) : Color.gray.opacity(0.6), in: Capsule())
+                    Toggle(isOn: $c.paintOn) { Label("Show coverage paint", systemImage: "paintbrush") }
+                    if DebugLink.available {
+                        Toggle(isOn: $c.liveToPC) { Label("Send live diagnostics to the PC", systemImage: "antenna.radiowaves.left.and.right") }
+                    }
+                    if !c.stillResolution.isEmpty { Text("Photo size: \(c.stillResolution)") }
+                } label: {
+                    Image(systemName: c.liveToPC ? "antenna.radiowaves.left.and.right" : "slider.horizontal.3")
+                        .font(.headline).padding(12)
+                        .background(c.liveToPC ? AnyShapeStyle(Color.red.opacity(0.85)) : AnyShapeStyle(.ultraThinMaterial), in: Circle())
                 }
             }
             .padding(.horizontal).padding(.top, 8)
@@ -157,6 +159,8 @@ private struct Overlay: View {
                 VStack(spacing: 8) {
                     Image(systemName: "hand.tap").font(.system(size: 54, weight: .thin))
                     Text("TAP THE OBJECT").font(.system(size: 15, weight: .heavy, design: .monospaced))
+                    Text("then walk around it slowly: photos are taken for you")
+                        .font(.footnote.weight(.semibold)).multilineTextAlignment(.center)
                 }
                 .foregroundStyle(.white).shadow(color: .black, radius: 4)
                 .offset(y: -40)
@@ -175,7 +179,8 @@ private struct Overlay: View {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("SURFACE").font(.system(size: 10, weight: .heavy, design: .monospaced)).opacity(0.8)
                         ProgressView(value: c.surfacePercent ?? 0).tint(.green).frame(width: 120)
-                        Text("red = shoot it").font(.system(size: 10, design: .monospaced)).opacity(0.7)
+                        Text("red = needs photos").font(.system(size: 10, design: .monospaced)).opacity(0.7)
+                        Text("green = done").font(.system(size: 10, design: .monospaced)).opacity(0.7)
                         if c.fusedTriangles > 0 {
                             Text("MESH \(c.fusedTriangles / 1000)k ▲").font(.system(size: 10, weight: .bold, design: .monospaced)).opacity(0.8)
                         }
@@ -202,11 +207,6 @@ private struct Overlay: View {
                             Text("\(Int((c.surfacePercent ?? c.coverage.score) * 100))%")
                                 .font(.title3.bold().monospacedDigit())
                             Text(c.surfacePercent == nil ? "ring" : "surface").font(.caption2).opacity(0.8)
-                        }
-                        Button { c.paintOn.toggle() } label: {
-                            Label(c.paintOn ? "Paint on" : "Paint off", systemImage: c.paintOn ? "paintbrush.fill" : "paintbrush")
-                                .font(.caption2.bold()).padding(.horizontal, 8).padding(.vertical, 6)
-                                .background(c.paintOn ? Color.green.opacity(0.7) : Color.gray.opacity(0.6), in: Capsule())
                         }
                     }
                     Button(finishing ? "Saving…" : "Done") { onDone() }

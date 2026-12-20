@@ -97,12 +97,13 @@ def main():
     ap.add_argument("--noise-scale", type=float, default=1.0, help="multiply depth noise and all pose error")
     ap.add_argument("--texture", type=float, default=1.0, help="0 = every surface is plain paint")
     ap.add_argument("--lidar-blur", type=float, default=3.5, help="sigma in depth pixels (1 px = 2.7 mm at 0.56 m)")
-    ap.add_argument("--window", type=float, default=0.05, help="patch size (m) over which stereo's slow drift is removed")
+    ap.add_argument("--window", type=float, default=0.10, help="patch size (m) over which stereo's slow drift is removed")
     ap.add_argument("--passes", type=int, default=2)
     ap.add_argument("--every", type=int, default=1, help="use every n-th photo as a reference")
     ap.add_argument("--smooth", type=int, default=3)
     ap.add_argument("--spread", type=float, default=0.0012)
     ap.add_argument("--cache", default="", help="folder to keep rendered photos between runs")
+    ap.add_argument("--back", type=float, default=0.0, help="voxels a frame may write behind a surface (0 = library default)")
     ap.add_argument("--render", default="")
     ap.add_argument("--sanitize", action="store_true")
     a = ap.parse_args()
@@ -114,6 +115,9 @@ def main():
 
     # ---- 1. LiDAR scan -> fused mesh (exactly what v4.0 ships) ----
     f = L.lsf_create(0.004, 3.5, 0.5, 20000)
+    if a.back > 0:
+        L.lsf_set_back_trunc.argtypes = [ctypes.c_void_p, ctypes.c_float]
+        L.lsf_set_back_trunc(f, a.back)
     L.lsf_set_bounds(f, *[float(x) for x in centre], 0.6)
     z = np.empty((dh, dw), np.float32); zb = np.empty_like(z)
     for k in range(a.frames):

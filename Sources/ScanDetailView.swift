@@ -23,6 +23,7 @@ struct ScanDetailView: View {
     @State private var previewNote: String?
     @State private var lidarOnlyMesh: ScanMesh?
     @State private var showPhotoDetail = true
+    @State private var showAppleBuild = false
 
     var body: some View {
         ScrollView {
@@ -40,7 +41,7 @@ struct ScanDetailView: View {
 
                 // 1. Best quality: PC
                 VStack(alignment: .leading, spacing: 10) {
-                    Label("Best quality — build on your PC", systemImage: "desktopcomputer").font(.headline)
+                    Label("Highest detail: build on your PC", systemImage: "desktopcomputer").font(.headline)
                     Button { showSend = true } label: {
                         Label("Send to PC", systemImage: "paperplane.fill")
                             .font(.headline)
@@ -67,29 +68,32 @@ struct ScanDetailView: View {
                 .padding()
                 .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 16))
 
-                // 2. Quick preview on the phone
-                VStack(alignment: .leading, spacing: 8) {
-                    Label("Quick model on this iPhone", systemImage: "iphone").font(.headline)
-                    Text("A fast preview (Apple limits phone builds to about 50,000 triangles). Good for checking the scan worked before you leave the site.")
-                        .font(.footnote).foregroundStyle(.secondary)
-                    if building {
-                        ProgressView(value: buildProgress) { Text("Building… \(Int(buildProgress * 100))%") }
-                    } else if hasModel {
-                        HStack {
-                            Button { previewURL = scan.phoneModel } label: {
-                                Label("View model", systemImage: "cube").frame(maxWidth: .infinity).padding(.vertical, 10)
-                            }.buttonStyle(.borderedProminent)
-                            ShareLink(item: scan.phoneModel) {
-                                Label("Share USDZ", systemImage: "square.and.arrow.up").frame(maxWidth: .infinity).padding(.vertical, 10)
-                            }.buttonStyle(.bordered)
+                // 2. Apple's own photo-only builder: an alternative to the model above, kept out of the way
+                DisclosureGroup("Another way: Apple's photo-only quick model", isExpanded: $showAppleBuild) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Builds a second, coarser model from the photos alone (Apple limits it to about 50,000 triangles). The model at the top of this screen is usually better.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                        if building {
+                            ProgressView(value: buildProgress) { Text("Building… \(Int(buildProgress * 100))%") }
+                        } else if hasModel {
+                            HStack {
+                                Button { previewURL = scan.phoneModel } label: {
+                                    Label("View model", systemImage: "cube").frame(maxWidth: .infinity).padding(.vertical, 10)
+                                }.buttonStyle(.borderedProminent)
+                                ShareLink(item: scan.phoneModel) {
+                                    Label("Share USDZ", systemImage: "square.and.arrow.up").frame(maxWidth: .infinity).padding(.vertical, 10)
+                                }.buttonStyle(.bordered)
+                            }
+                        } else {
+                            Button { buildOnPhone() } label: {
+                                Text("Build Apple's quick model").frame(maxWidth: .infinity).padding(.vertical, 10)
+                            }
+                            .buttonStyle(.bordered)
                         }
-                    } else {
-                        Button { buildOnPhone() } label: {
-                            Text("Build quick model").frame(maxWidth: .infinity).padding(.vertical, 10)
-                        }
-                        .buttonStyle(.bordered)
                     }
+                    .padding(.top, 6)
                 }
+                .font(.subheadline)
                 .padding()
                 .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 16))
 
@@ -132,14 +136,16 @@ struct ScanDetailView: View {
                     Toggle("Photo detail (off = LiDAR only)", isOn: $showPhotoDetail)
                         .font(.footnote)
                 }
-                HStack {
-                    Text("\(m.triangleCount.formatted()) triangles · drag to spin, pinch to zoom")
-                        .font(.caption2).foregroundStyle(.secondary)
-                    Spacer()
-                    ShareLink(item: ScanPreviewBuilder.glbURL(scan.folder)) { Image(systemName: "square.and.arrow.up") }
+                Text("Drag to spin, pinch to zoom. Photo shows the colours; Shape shows the bare surface."
+                     + (lidarOnlyMesh != nil ? " Turn Photo detail off to see what the laser alone measured." : ""))
+                    .font(.caption2).foregroundStyle(.secondary)
+                ShareLink(item: ScanPreviewBuilder.glbURL(scan.folder)) {
+                    Label("Share this 3-D model (.glb)", systemImage: "square.and.arrow.up")
+                        .frame(maxWidth: .infinity).padding(.vertical, 8)
                 }
-                Text(previewNote.map { "Built on the phone: \($0). Switch to Shape to judge the surface itself." }
-                     ?? "Older scan: Apple's coarse LiDAR mesh coloured from the photos.")
+                .buttonStyle(.bordered)
+                Text("\(m.triangleCount.formatted()) triangles. Opens in Blender, Windows 3D Viewer and most 3-D tools. "
+                     + (previewNote.map { "How it was built: \($0)." } ?? "Older scan: Apple's coarse LiDAR mesh coloured from the photos."))
                     .font(.caption2).foregroundStyle(.secondary)
             }
         } else if let p = previewStatus, p.0 < 1 {

@@ -4,6 +4,7 @@ import Metal
 import MetalKit
 import CoreHaptics
 import simd
+import UIKit
 
 /// Live vision modes rendered on the GPU from the camera + LiDAR at display rate.
 enum VisionMode: Int, CaseIterable, Identifiable {
@@ -47,7 +48,19 @@ final class VisionRenderer: NSObject, ObservableObject, MTKViewDelegate {
     @Published var nearM: Float = 0.3
     @Published var farM: Float = 4.0
     @Published var gain: Float = 4.0
-    @Published var hapticsOn = true
+    /// Proximity buzz (stronger and faster as something gets closer than 2 m). The choice is remembered.
+    @Published var hapticsOn = (UserDefaults.standard.object(forKey: "visionBuzz") as? Bool) ?? true {
+        didSet { UserDefaults.standard.set(hapticsOn, forKey: "visionBuzz") }
+    }
+    /// The picture last saved with the camera button (shown in a share sheet).
+    @Published var snapshot: VisionSnapshot?
+    private var wantSnapshot = false
+    private weak var mtkView: MTKView?
+    private var renderScale: CGFloat = 0.67           // share of the screen's native pixels being drawn
+    private var slowTicks = 0
+    private var fpsFrames = 0
+    private var fpsSince: CFTimeInterval = 0
+    private var fpsValue = 0
     @Published var centerDistance: Float?      // metres at the reticle
     @Published var nearestAhead: Float?        // closest return in the central window
     @Published var status = "Starting LiDAR…"
@@ -105,12 +118,13 @@ final class VisionRenderer: NSObject, ObservableObject, MTKViewDelegate {
     func makeView() -> MTKView {
         let v = MTKView(frame: .zero, device: device)
         v.colorPixelFormat = .bgra8Unorm
-        v.framebufferOnly = true
+        v.framebufferOnly = false                      // so a snapshot can read the finished picture back
         v.preferredFramesPerSecond = 60
         // edge-aware depth costs ~16 taps per sample: render at 2/3 of native pixels, still sharp on a 6.9\" screen
         v.contentScaleFactor = max(1, UIScreen.main.scale * 0.67)
         v.delegate = self
         v.isOpaque = true
+        mtkView = v
         return v
     }
 
@@ -179,12 +193,19 @@ final class VisionRenderer: NSObject, ObservableObject, MTKViewDelegate {
         enc.setFragmentTexture(booster.texture ?? dummy, index: 4)
         enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
         enc.endEncoding()
+        if wantSnapshot {
+            wantSnapshot = false
+            let picture = drawable.texture
+            let label = mode.label
+            cmd.addCompletedHandler { [weak self] _ in self?.saveSnapshot(picture, label: label) }
+        }
         let keep = [yTex, cTex, dTex, fTex]               // CVMetalTextures must outlive the GPU work
         cmd.addCompletedHandler { [weak self] _ in _ = keep; self?.inflight.signal() }
         cmd.present(drawable)
         cmd.commit()
 
         frameCount += 1
+        fpsFrames += 1
         if rangePlus { booster.submit(frame) }
         updateReadouts(depth: depth, conf: conf, frame: frame)
     }
@@ -205,8 +226,20 @@ final class VisionRenderer: NSObject, ObservableObject, MTKViewDelegate {
         guard now - lastStats > 0.1 else { return }
         let elapsed = now - lastStats
         lastStats = now
-        let f = Int((Double(frameCount) / max(elapsed, 0.001)).rounded())
+        _ = elapsed
         frameCount = 0
+        // Frame rate over half a second, so the number is steady enough to read.
+        var slow = false
+        if fpsSince == 0 { fpsSince = now; fpsFrames = 0 }
+        if now - fpsSince >= 0.5 {
+            fpsValue = Int((Double(fpsFrames) / (now - fpsSince)).rounded())
+            fpsFrames = 0
+            fpsSince = now
+            slowTicks = fpsValue < 42 ? slowTicks + 1 : 0
+            if slowTicks >= 4 { slow = true; slowTicks = 0 }           // two seconds below 42 fps
+        }
+        let f = fpsValue
+        let slowNow = slow
 
         CVPixelBufferLockBaseAddress(depth, .readOnly)
         CVPixelBufferLockBaseAddress(conf, .readOnly)
@@ -248,9 +281,36 @@ final class VisionRenderer: NSObject, ObservableObject, MTKViewDelegate {
             self.centerDistance = c
             self.nearestAhead = n
             self.fps = f
+            if slowNow, self.renderScale > 0.42, let v = self.mtkView {
+                // The phone can't keep up (heat, low battery mode): draw fewer pixels rather than stutter.
+                self.renderScale -= 0.12
+                v.contentScaleFactor = max(1, UIScreen.main.scale * self.renderScale)
+            }
             self.status = tracking
         }
         if hapticsOn, let n = n { pulse(distance: n, now: frame.timestamp) }
+    }
+
+    /// Saves what is on screen right now; the HUD then offers to share it.
+    func requestSnapshot() { wantSnapshot = true }
+
+    private func saveSnapshot(_ tex: MTLTexture, label: String) {
+        let w = tex.width, h = tex.height, rowBytes = w * 4
+        guard w > 0, h > 0 else { return }
+        var bytes = [UInt8](repeating: 0, count: rowBytes * h)
+        tex.getBytes(&bytes, bytesPerRow: rowBytes, from: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0)
+        let info = CGBitmapInfo(rawValue: CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.noneSkipFirst.rawValue)   // BGRA
+        guard let provider = CGDataProvider(data: Data(bytes) as CFData),
+              let image = CGImage(width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: rowBytes,
+                                  space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: info, provider: provider,
+                                  decode: nil, shouldInterpolate: false, intent: .defaultIntent),
+              let jpeg = UIImage(cgImage: image).jpegData(compressionQuality: 0.92) else { return }
+        let stamp = DateFormatter()
+        stamp.dateFormat = "yyyy-MM-dd HH.mm.ss"
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("Vision \(label) \(stamp.string(from: Date())).jpg")
+        guard (try? jpeg.write(to: url)) != nil else { return }
+        DispatchQueue.main.async { self.snapshot = VisionSnapshot(url: url) }
     }
 
     /// Faster, stronger taps as something gets closer than 2 m (blueprint idea, kept).
@@ -266,6 +326,12 @@ final class VisionRenderer: NSObject, ObservableObject, MTKViewDelegate {
             try? pl.start(atTime: 0)
         }
     }
+}
+
+/// A saved Vision picture, ready to share.
+struct VisionSnapshot: Identifiable {
+    let id = UUID()
+    let url: URL
 }
 
 /// Must match `VisionUniforms` in VisionShaders.metal field for field.

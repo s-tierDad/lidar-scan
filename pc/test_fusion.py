@@ -134,6 +134,7 @@ def main():
     ap.add_argument("--voxel", type=float, default=0.004)
     ap.add_argument("--trunc", type=float, default=3.5)
     ap.add_argument("--frames", type=int, default=240)
+    ap.add_argument("--back", type=float, default=0.0, help="voxels a frame may write behind a surface (0 = library default)")
     ap.add_argument("--render", default="")
     ap.add_argument("--ply", default="")
     ap.add_argument("--no-noise", action="store_true")
@@ -159,6 +160,9 @@ def main():
     lw, lh = 640, 480
     centre = np.array([0.0, 0.07, 0.0], np.float32)
     f = lib.lsf_create(a.voxel, a.trunc, 0.5, 20000)
+    if a.back > 0:
+        lib.lsf_set_back_trunc.argtypes = [ctypes.c_void_p, ctypes.c_float]
+        lib.lsf_set_back_trunc(f, a.back)
     lib.lsf_set_bounds(f, *[float(x) for x in centre], 0.6)
 
     import time

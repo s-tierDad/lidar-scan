@@ -28,11 +28,12 @@ targets:
       path: Sources/Info.plist
       properties:
         CFBundleDisplayName: LiDAR Scan
-        CFBundleShortVersionString: "4.1.1"
-        CFBundleVersion: "42"
+        CFBundleShortVersionString: "4.2.0"
+        CFBundleVersion: "43"
         CFBundleName: LidarScan
         UILaunchScreen: {}
         NSCameraUsageDescription: The camera and LiDAR scanner are used to capture a 3D scan of your surroundings.
+        NSPhotoLibraryAddUsageDescription: Saves Vision snapshots you choose to keep to your photo library.
         NSLocalNetworkUsageDescription: Finds your PC on this Wi-Fi so scans can be sent to it with one tap.
         NSBonjourServices:
           - _lidarscan._tcp
@@ -46,8 +47,6 @@ targets:
           - arkit
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
-          - UIInterfaceOrientationLandscapeLeft
-          - UIInterfaceOrientationLandscapeRight
         UISupportedInterfaceOrientations~ipad:
           - UIInterfaceOrientationPortrait
           - UIInterfaceOrientationPortraitUpsideDown

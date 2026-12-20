@@ -44,6 +44,9 @@ int lsf_integrate(LSFusion *f,
                   float fx, float fy, float cx, float cy,
                   const float *cam_to_world, int min_conf, float max_depth);
 
+/* How far behind a seen surface (in voxels, 1 .. trunc) a frame may write. The full truncation distance makes thin
+   parts (sheet metal, plates, guards) eat into their own far side; a short reach keeps both faces. */
+void lsf_set_back_trunc(LSFusion *f, float voxels);
 int lsf_block_count(const LSFusion *f);
 int lsf_frame_count(const LSFusion *f);
 

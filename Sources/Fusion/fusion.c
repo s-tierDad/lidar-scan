@@ -12,7 +12,7 @@ typedef struct { float sdf, w; uint16_t r, g, b, has; } Voxel;          /* colou
 typedef struct { int32_t bx, by, bz; uint32_t stamp; Voxel v[BV]; } Block;
 
 struct LSFusion {
-    float voxel, inv_voxel, trunc, zref;
+    float voxel, inv_voxel, trunc, back, zref;   /* back: how far behind a surface a frame may write */
     int max_blocks, nblocks;
     Block **blocks;
     int32_t *table; uint32_t mask;
@@ -68,6 +68,8 @@ LSFusion *lsf_create(float voxel_m, float trunc_voxels, float ref_dist_m, int ma
     if (!f) return NULL;
     f->voxel = voxel_m; f->inv_voxel = 1.0f / voxel_m;
     f->trunc = voxel_m * (trunc_voxels > 1 ? trunc_voxels : 3.0f);
+    f->back = voxel_m * 2.0f;                   /* short reach behind surfaces keeps both faces of thin parts (see lsf_set_back_trunc) */
+    if (f->back > f->trunc) f->back = f->trunc;
     f->zref = ref_dist_m > 0.05f ? ref_dist_m : 0.5f;
     f->max_blocks = max_blocks;
     uint32_t size = 64; while (size < (uint32_t)max_blocks * 4u) size <<= 1;
@@ -88,6 +90,12 @@ void lsf_destroy(LSFusion *f) {
 void lsf_set_bounds(LSFusion *f, float cx, float cy, float cz, float radius) {
     if (!f) return;
     f->cx = cx; f->cy = cy; f->cz = cz; f->radius = radius; f->has_bounds = radius > 0;
+}
+
+void lsf_set_back_trunc(LSFusion *f, float voxels) {
+    if (!f) return;
+    float b = f->voxel * voxels;
+    f->back = b < f->voxel ? f->voxel : (b > f->trunc ? f->trunc : b);
 }
 
 int lsf_block_count(const LSFusion *f) { return f ? f->nblocks : 0; }
@@ -219,7 +227,7 @@ int lsf_integrate(LSFusion *f,
                         d = depth_at(depth, depth_stride, iu, iv);
                     }
                     float sdf = d - z;
-                    if (sdf < -trunc) continue;                       /* hidden behind the surface */
+                    if (sdf < -f->back) continue;                     /* hidden behind the surface */
                     float tn = sdf >= trunc ? 1.0f : sdf / trunc;
                     float cf = vd >= 3 ? 1.0f : (vd == 2 ? 0.35f : 0.1f);
                     float zr = z / f->zref;

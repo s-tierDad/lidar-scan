@@ -49,6 +49,9 @@ struct ContentView: View {
                                 .buttonStyle(.plain)
                         }
                     }
+                    Text("LiDAR Scan v\(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?")")
+                        .font(.caption2).foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity).padding(.top, 8)
                 }
                 .padding()
             }

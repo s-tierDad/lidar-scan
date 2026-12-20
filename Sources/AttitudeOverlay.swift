@@ -28,7 +28,8 @@ struct AttitudeOverlay: View {
 
     private var horizon: some View {
         let roll = attitude.rollDeg ?? 0
-        let err = abs(roll)
+        // Level means square to the horizon: upright, or turned on its side (handy for wide equipment).
+        let err = abs(roll - (roll / 90).rounded() * 90)
         let color: Color = attitude.rollDeg == nil ? .white.opacity(0.4) : (err < 4 ? .green : (err < 10 ? .yellow : .red))
         return VStack(spacing: 6) {
             ZStack {
