@@ -150,8 +150,7 @@ final class FusionEngine {
         guard radius > 0 else { completion(nil, nil, PhotoDetail.Report()); return }
         extracting = true
         let c = center, r = radius, object = mode == .object
-        queue.async { [weak self] in
-            guard let self = self else { return }
+        queue.async {                      // strong self on purpose: the model must be finished even after the scan screen is gone
             var lidarOnly: FusedMesh?
             var withPhotos: FusedMesh?
             var report = PhotoDetail.Report()

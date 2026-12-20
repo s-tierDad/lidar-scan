@@ -1,5 +1,6 @@
 import Foundation
 import ARKit
+import UIKit
 import AVFoundation
 import RealityKit
 import CoreImage
@@ -145,7 +146,9 @@ final class PhotoCaptureController: NSObject, ObservableObject, ARSessionDelegat
         var c = point ?? pos + fwd * mode.fallbackDistance
         // The visible hit is the near surface; the subject's middle is a bit further in.
         let push: Float = mode == .object ? 0.05 : 0.8
-        c += simd_normalize(SIMD3(fwd.x, 0, fwd.z)) * push
+        // (Pointing almost straight down, e.g. at a part lying on a bench, there is no level direction: push along the view.)
+        let level = SIMD3<Float>(fwd.x, 0, fwd.z)
+        c += (simd_length(level) > 0.3 ? simd_normalize(level) : simd_normalize(fwd)) * push
         coverage.setCenter(c)
         centerSet = true
         // Objects: lock exposure + white balance so colour doesn't shift photo to photo (cleaner texture).
@@ -569,36 +572,42 @@ final class PhotoCaptureController: NSObject, ObservableObject, ARSessionDelegat
         writeInfo(finished: false)
     }
 
-    /// Waits for in-flight photos, writes the manifest, stops the camera.
+    /// Waits for in-flight photos, writes the manifest, stops the camera, then builds the model in the background.
     func finish(completion: @escaping (URL) -> Void) {
         // Final model: our fused mesh; ARKit's mesh only if the fusion has nothing usable.
         let anchors = arView?.session.currentFrame?.anchors.compactMap { $0 as? ARMeshAnchor } ?? []
-        let keyframes = frames, folder = self.folder, mode = self.mode, center = coverage.center
+        let folder = self.folder, mode = self.mode, center = coverage.center
         let fusion = self.fusion
-        if center != nil {
-            ScanPreviewBuilder.begin(folder)
-            // LiDAR mesh, then fine surface detail and colour from the photos (PhotoDetail).
-            fusion.extractFinal(keyframes: keyframes,
-                                progress: { p, s in ScanPreviewBuilder.step(folder, p, s) }) { lidar, fine, report in
-                if let m = lidar, m.triangleCount >= 1500 {
-                    ScanPreviewBuilder.saveFused(lidar: m, fine: fine, report: report, keyframes: keyframes,
-                                                 folder: folder, depthFrames: fusion.frames, voxel: fusion.voxel)
-                } else if let c = center, !anchors.isEmpty, !keyframes.isEmpty {
-                    ScanPreviewBuilder.start(anchors: anchors, center: c, mode: mode, keyframes: keyframes, folder: folder)
-                } else {
-                    ScanPreviewBuilder.fail(folder, "No LiDAR surface was captured near the subject")
-                }
-            }
-        }
+        if center != nil { ScanPreviewBuilder.begin(folder) }
+        let hold = BackgroundHold("Finish scan")
         pause()
         // Give a still that is mid-capture time to arrive, then flush the write queue behind it.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [self] in
           writeQueue.async {
             // Let pending writes land (they were queued before this block).
             DispatchQueue.main.async {
-                let snapshot = self.frames
-                try? KeyframeRecorder.writeManifest(snapshot, to: self.folder)
+                let keyframes = self.frames
+                try? KeyframeRecorder.writeManifest(keyframes, to: self.folder)
                 self.writeInfo(finished: true)
+                if center != nil {
+                    // LiDAR mesh, then fine surface detail and colour from the photos (PhotoDetail).
+                    fusion.extractFinal(keyframes: keyframes,
+                                        progress: { p, s in ScanPreviewBuilder.step(folder, p, s) }) { lidar, fine, report in
+                        if let m = lidar, m.triangleCount >= 1500 {
+                            ScanPreviewBuilder.saveFused(lidar: m, fine: fine, report: report, keyframes: keyframes,
+                                                         folder: folder, depthFrames: fusion.frames, voxel: fusion.voxel,
+                                                         done: { hold.end() })
+                        } else if let c = center, !anchors.isEmpty, !keyframes.isEmpty {
+                            ScanPreviewBuilder.start(anchors: anchors, center: c, mode: mode, keyframes: keyframes, folder: folder)
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 25) { hold.end() }
+                        } else {
+                            ScanPreviewBuilder.fail(folder, "no LiDAR surface was captured near the subject. Tap the object itself when starting, and stay within about 1 m for parts")
+                            hold.end()
+                        }
+                    }
+                } else {
+                    hold.end()
+                }
                 completion(self.folder)
             }
           }

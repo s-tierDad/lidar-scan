@@ -64,6 +64,11 @@ jobs:
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
             build | tee build.log | tail -n 40
+      - name: Collect compiler warnings (for bug hunting)
+        if: always()
+        run: |
+          grep -E "warning:" build.log | sed -E 's#^.*/(Sources/)#\1#' | sort -u > build-warnings.txt || true
+          wc -l build-warnings.txt
       - name: Package IPA
         run: |
           APP=$(find build/Build/Products -maxdepth 2 -name "LidarScan.app" | head -n 1)
@@ -72,7 +77,9 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: iphone
-          path: LiDAR-Scan-iPhone-v*.ipa
+          path: |
+            LiDAR-Scan-iPhone-v*.ipa
+            build-warnings.txt
           retention-days: 3
       - uses: actions/upload-artifact@v4
         if: failure()
@@ -144,6 +151,14 @@ jobs:
           Build ${{ github.run_number }}, commit ${{ github.sha }}.
           EOF
           sed -i 's/^          //' notes.md
+          # Compiler warnings go to a separate "dev-logs" pre-release so the download page only shows the two apps.
+          if [ -f out/build-warnings.txt ]; then
+            gh release view dev-logs --repo "${{ github.repository }}" >/dev/null 2>&1 || \
+              gh release create dev-logs --repo "${{ github.repository }}" --prerelease --latest=false \
+                --title "Developer build logs" --notes "Compiler warnings from the most recent build. Not an app download."
+            gh release upload dev-logs out/build-warnings.txt --clobber --repo "${{ github.repository }}" || true
+            rm -f out/build-warnings.txt
+          fi
           gh release create "$TAG" out/* \
             --repo "${{ github.repository }}" \
             --target "${{ github.sha }}" \

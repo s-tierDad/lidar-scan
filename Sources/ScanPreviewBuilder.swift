@@ -40,8 +40,9 @@ enum ScanPreviewBuilder {
     /// Saves the app's own fused mesh as the scan's model. With `fine` (the mesh after PhotoDetail) that one becomes
     /// the model, painted from the full-resolution photos, and the LiDAR-only mesh is kept beside it for comparison.
     static func saveFused(lidar: FusedMesh, fine: FusedMesh?, report: PhotoDetail.Report, keyframes: [Keyframe],
-                          folder: URL, depthFrames: Int, voxel: Float) {
+                          folder: URL, depthFrames: Int, voxel: Float, done: (() -> Void)? = nil) {
         DispatchQueue.global(qos: .userInitiated).async {
+            defer { done?() }
             var note = "fused from \(depthFrames) LiDAR frames at \(Int((voxel * 1000).rounded())) mm"
             var mesh = scanMesh(lidar)
             if let f = fine {
@@ -83,6 +84,13 @@ enum ScanPreviewBuilder {
             try? MeshExporter.writeGLB(mesh, to: glbURL(folder), includeColors: true)
             step(1, "done")
         }
+    }
+
+    /// Seconds since the build last reported progress (nil if it never started).
+    static func progressAge(_ folder: URL) -> TimeInterval? {
+        let attrs = try? FileManager.default.attributesOfItem(atPath: progressURL(folder).path)
+        guard let changed = attrs?[.modificationDate] as? Date else { return nil }
+        return Date().timeIntervalSince(changed)
     }
 
     static func progress(_ folder: URL) -> (Double, String)? {

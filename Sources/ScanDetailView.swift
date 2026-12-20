@@ -149,22 +149,35 @@ struct ScanDetailView: View {
             }
             .padding().background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 14))
         } else if let p = previewStatus, p.0 >= 1, p.1 != "done" {
-            Text("No 3-D preview: \(p.1). Tap the object itself when starting, and stay within ~1 m for parts.")
+            Text("No 3-D preview: \(p.1).")
                 .font(.footnote).padding()
                 .background(Color.orange.opacity(0.2), in: RoundedRectangle(cornerRadius: 12))
         }
     }
 
     private func watchPreview() async {
-        for _ in 0..<600 {            // up to ~5 minutes
-            if let m = ScanPreviewBuilder.load(ScanPreviewBuilder.meshURL(scan.folder)) {
-                previewNote = try? String(contentsOf: scan.folder.appendingPathComponent("preview.note"), encoding: .utf8)
-                lidarOnlyMesh = ScanPreviewBuilder.load(ScanPreviewBuilder.lidarMeshURL(scan.folder))
-                previewMesh = m
+        let folder = scan.folder
+        for _ in 0..<720 {            // up to ~6 minutes
+            // Read the model off the main thread: a detailed one is tens of megabytes.
+            let loaded = await Task.detached(priority: .userInitiated) { () -> (ScanMesh, ScanMesh?, String?)? in
+                guard let m = ScanPreviewBuilder.load(ScanPreviewBuilder.meshURL(folder)) else { return nil }
+                let lidar = ScanPreviewBuilder.load(ScanPreviewBuilder.lidarMeshURL(folder))
+                let note = try? String(contentsOf: folder.appendingPathComponent("preview.note"), encoding: .utf8)
+                return (m, lidar, note)
+            }.value
+            if let l = loaded {
+                previewNote = l.2
+                lidarOnlyMesh = l.1
+                previewMesh = l.0
                 return
             }
-            previewStatus = ScanPreviewBuilder.progress(scan.folder)
+            previewStatus = ScanPreviewBuilder.progress(folder)
             if let p = previewStatus, p.0 >= 1, p.1 != "done" { return }
+            if let p = previewStatus, p.0 < 1, let age = ScanPreviewBuilder.progressAge(folder), age > 240 {
+                // Nothing has moved for minutes: the app was closed or put away before the model was finished.
+                previewStatus = (1, "the app was closed before the model was finished. The photos are safe and the PC build still works")
+                return
+            }
             if previewStatus == nil, Date().timeIntervalSince(scan.date) > 180 {
                 return                // older scan that never had a preview
             }
