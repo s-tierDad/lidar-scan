@@ -11,7 +11,7 @@ concurrency:
 jobs:
   ios:
     runs-on: macos-26-intel
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - name: Check project and build the device app
@@ -57,8 +57,7 @@ jobs:
           PY
           )
           xcrun simctl list devices | grep "$device"
-          xcrun simctl boot "$device" || xcrun simctl bootstatus "$device"
-          xcodebuild -quiet -project SuprFLy.xcodeproj -target SuprFLy -sdk iphonesimulator -configuration Debug CODE_SIGNING_ALLOWED=NO CONFIGURATION_BUILD_DIR="$PWD/sim" build
+          xcodebuild -quiet -project SuprFLy.xcodeproj -target SuprFLy -sdk iphonesimulator -configuration Debug ARCHS="$(uname -m)" ONLY_ACTIVE_ARCH=YES CODE_SIGNING_ALLOWED=NO CONFIGURATION_BUILD_DIR="$PWD/sim" build
           xcrun simctl bootstatus "$device" -b
           app=com.nomad.suprfly.pilot
           xcrun simctl install "$device" sim/SuprFLy.app

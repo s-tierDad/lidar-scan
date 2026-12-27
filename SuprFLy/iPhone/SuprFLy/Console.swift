@@ -154,13 +154,13 @@ final class Console: UIView {
         } else {
             control("LT","LT",0.07,0.10,103,48); control("LB","LB",0.20,0.10,92,48)
             control("RT","RT",0.93,0.10,103,48); control("RB","RB",0.80,0.10,92,48)
-            control("back","View",0.414,0.875,70,46); control("start","Menu",0.586,0.875,70,46)
-            control("LS","L",0.121,0.55,165);control("RS","R",0.685,0.665,144)
+            control("back","View",0.42,0.882,70,46); control("start","Menu",0.58,0.882,70,46)
+            control("LS","L",0.113,0.55,156);control("RS","R",0.671,0.653,134)
             control("L3","L3",0.30,0.905,62,44);control("R3","R3",0.68,0.335,62,44)
             control("up","▲",0.31,0.337,48,48);control("down","▼",0.31,0.64,48,48)
             control("left","◀",0.246,0.488,48,48);control("right","▶",0.374,0.488,48,48)
             control("Y","Y",0.88,0.337,61);control("A","A",0.88,0.737,61)
-            control("X","X",0.795,0.537,61);control("B","B",0.965,0.537,61)
+            control("X","X",0.799,0.537,61);control("B","B",0.965,0.537,61)
             if mode == .gyro { control("center","Zero",0.5,0.69,90,42) }
         }
     }

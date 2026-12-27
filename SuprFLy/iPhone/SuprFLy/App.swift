@@ -442,6 +442,7 @@ final class FlightController: UIViewController, DataScannerViewControllerDelegat
         let folder=FileManager.default.urls(for:.documentDirectory,in:.userDomainMask)[0]
         func snapshot(_ name:String){
             self.pad.layoutIfNeeded()
+            if !self.deck.isHidden {self.deck.checkMargins()}
             let format=UIGraphicsImageRendererFormat()
             format.scale=1
             let image=UIGraphicsImageRenderer(bounds:self.pad.bounds,format:format).image{ctx in self.pad.layer.render(in:ctx.cgContext)}
@@ -466,14 +467,18 @@ final class FlightController: UIViewController, DataScannerViewControllerDelegat
             self.choose("practice");await wait()
             precondition(!self.pad.practicing && self.modal && self.deck.page=="tune")
             snapshot("tuning")
+            press("Fast");precondition(self.pad.pointer.response.style==2)
+            press("Steady");precondition(self.pad.pointer.response.style==1)
             press("Virtual test and diagnostics");await wait()
-            precondition(self.deck.page=="lab")
+            precondition(self.deck.page=="lab");snapshot("diagnostics")
             press("Return to Tune");await wait();press("Done");await wait()
             precondition(self.running && !self.modal)
             snapshot("mouse")
             self.choose("mode0");await wait()
             precondition(self.pad.mode == .pad)
             snapshot("pad")
+            self.choose("options");await wait();snapshot("landscape")
+            press("Done");await wait()
             self.choose("edit");await wait();precondition(self.pad.editing)
             self.choose("edit");self.choose("mode1");await wait()
             precondition(self.pad.mode == .gyro)

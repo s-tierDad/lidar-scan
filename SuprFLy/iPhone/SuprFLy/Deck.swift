@@ -43,13 +43,14 @@ final class Deck: UIView {
         for v in [header,scroll,stack] {v.translatesAutoresizingMaskIntoConstraints=false}
         let safe=safeAreaLayoutGuide
         let width=scroll.widthAnchor.constraint(equalTo:safe.widthAnchor,constant:-36)
-        width.priority = .defaultHigh
+        width.priority = UILayoutPriority(999)
         NSLayoutConstraint.activate([
             header.topAnchor.constraint(equalTo:safe.topAnchor),
             header.heightAnchor.constraint(equalToConstant:56),
             header.leadingAnchor.constraint(equalTo:scroll.leadingAnchor),header.trailingAnchor.constraint(equalTo:scroll.trailingAnchor),
             scroll.topAnchor.constraint(equalTo:header.bottomAnchor),scroll.bottomAnchor.constraint(equalTo:safe.bottomAnchor),
             scroll.centerXAnchor.constraint(equalTo:safe.centerXAnchor),width,scroll.widthAnchor.constraint(lessThanOrEqualToConstant:600),
+            scroll.widthAnchor.constraint(lessThanOrEqualTo:safe.widthAnchor,constant:-36),
             stack.widthAnchor.constraint(equalTo:scroll.frameLayoutGuide.widthAnchor),
             stack.leadingAnchor.constraint(equalTo:scroll.contentLayoutGuide.leadingAnchor),
             stack.trailingAnchor.constraint(equalTo:scroll.contentLayoutGuide.trailingAnchor),
@@ -66,6 +67,19 @@ final class Deck: UIView {
         isHidden=false
         UIAccessibility.post(notification:.screenChanged,argument:titleLabel)
     }
+    #if targetEnvironment(simulator)
+    func checkMargins(){
+        layoutIfNeeded()
+        scroll.layoutIfNeeded()
+        stack.layoutIfNeeded()
+        let safe=safeAreaLayoutGuide.layoutFrame
+        precondition(scroll.frame.minX>=safe.minX+17 && scroll.frame.maxX<=safe.maxX-17,"Panel clipped")
+        precondition(scroll.contentSize.width<=scroll.bounds.width+1 && stack.bounds.width>0,"Horizontal overflow")
+        for v in stack.arrangedSubviews {
+            precondition(v.frame.minX>=0 && v.frame.maxX<=scroll.bounds.width+1, "Control clipped")
+        }
+    }
+    #endif
     private func text(_ s:String,_ size:CGFloat,_ color:UIColor,_ weight:UIFont.Weight)->UILabel {
         let l=UILabel()
         l.numberOfLines=0;l.text=s;l.textColor=color
@@ -119,13 +133,33 @@ final class Deck: UIView {
         return t
     }
     func choose(_ names:[String],_ current:Int,_ change:@escaping(Int)->Void) {
-        let choice=UISegmentedControl(items:names)
-        choice.selectedSegmentIndex=current;choice.selectedSegmentTintColor=accent
-        choice.setTitleTextAttributes([.foregroundColor:base],for:.selected)
-        choice.setTitleTextAttributes([.foregroundColor:UIColor.white],for:.normal)
-        choice.addAction(UIAction{[weak choice] _ in if let choice{change(choice.selectedSegmentIndex)}},for:.valueChanged)
-        choice.heightAnchor.constraint(equalToConstant:44).isActive=true
-        stack.addArrangedSubview(choice)
+        let group=UIStackView()
+        group.spacing=5
+        group.distribution = .fillEqually
+        for (i,name) in names.enumerated(){
+            let b=UIButton(type:.custom)
+            b.titleLabel?.font = .systemFont(ofSize:15,weight:.semibold)
+            b.titleLabel?.adjustsFontSizeToFitWidth=true;b.titleLabel?.minimumScaleFactor=0.7
+            b.setTitle(name,for:.normal)
+            b.layer.cornerRadius=14;b.layer.cornerCurve = .continuous
+            b.setTitleColor(.white,for:.normal)
+            b.setTitleColor(base,for:.selected)
+            b.isSelected=i==current
+            b.backgroundColor=b.isSelected ? accent : panel
+            b.tintColor = .clear
+            b.addAction(UIAction{[weak group,weak self] _ in
+                guard let self,let group else{return}
+                for (j,view) in group.arrangedSubviews.enumerated(){
+                    guard let item=view as? UIButton else{continue}
+                    item.isSelected=j==i
+                    item.backgroundColor=item.isSelected ? self.accent : self.panel
+                }
+                change(i)
+            },for:.touchUpInside)
+            group.addArrangedSubview(b)
+        }
+        group.heightAnchor.constraint(equalToConstant:46).isActive=true
+        stack.addArrangedSubview(group)
     }
     func gain(_ value:Double,_ change:@escaping(Double)->Void) {
         let box=row()
