@@ -7,29 +7,54 @@ import simd
 final class Gyro {
     private let motion = CMMotionManager()
     private var reference: CMAttitude?
+    private var running = false
+    private var sampleTime = 0.0
+    private var lastGood = 0.0
+    private(set) var restarts = 0
     var gain = 1.0
     var inverted = false
     var tilt = false
     var angles = SIMD3<Double>.zero
-    var active: Bool { motion.isDeviceMotionActive }
+    var active: Bool { motion.isDeviceMotionActive && reference != nil }
     func start() {
-        guard motion.isDeviceMotionAvailable else { return }
+        guard !running, motion.isDeviceMotionAvailable else { return }
+        running = true
+        lastGood = CACurrentMediaTime()
         motion.deviceMotionUpdateInterval = 1 / 120
         motion.startDeviceMotionUpdates(using: .xArbitraryZVertical)
         center()
     }
-    func center() { reference = nil; angles = .zero }
-    func stop() { motion.stopDeviceMotionUpdates(); center() }
+    func center() { reference = nil; angles = .zero; sampleTime = 0 }
+    func stop() { running = false; motion.stopDeviceMotionUpdates(); center() }
     func mix(_ packet: inout Report) {
-        guard let sample = motion.deviceMotion, ProcessInfo.processInfo.systemUptime - sample.timestamp < 0.2 else { return }
-        if reference == nil { reference = sample.attitude.copy() as? CMAttitude }
+        guard running else { return }
+        let now = CACurrentMediaTime()
+        guard let sample = motion.deviceMotion, AirMotion.fresh(sample.timestamp, at: now) else {
+            center()
+            if motion.isDeviceMotionAvailable && AirMotion.restartDue(now, lastGood) {
+                lastGood = now
+                restarts += 1
+                motion.stopDeviceMotionUpdates()
+                motion.startDeviceMotionUpdates(using: .xArbitraryZVertical)
+            }
+            return
+        }
+        lastGood = now
+        let dt = AirMotion.interval(sample.timestamp, after: &sampleTime)
+        // Never turn a missed interval into a jump or a held stick.
+        if dt < 0 || reference == nil {
+            reference = sample.attitude.copy() as? CMAttitude
+            angles = .zero
+            return
+        }
         guard let base = reference, let attitude = sample.attitude.copy() as? CMAttitude else { return }
         attitude.multiply(byInverseOf: base)
         let v = sample.rotationRate
         // Landscape, camera end left. Screen right = -device Y, up = device X.
         let target: SIMD3<Double> = tilt ? SIMD3(-attitude.roll, -attitude.pitch, -attitude.yaw) * 2.1 :
                             SIMD3(-v.x, -v.y, -v.z) * 0.55
-        angles += (target - angles) * 0.40
+        guard target.x.isFinite, target.y.isFinite, target.z.isFinite else { center(); return }
+        if dt > 0 { angles += (target - angles) * 0.40 }
         func curve(_ x: Double) -> Double {
             let a = min(1, max(0, abs(x) - 0.018) * gain)
             return x < 0 ? -a : a
@@ -66,6 +91,29 @@ struct PivotFit {
 struct AirMotion {
     static let names=["Balanced","Steady","Fast"]
     var style=0
+    static func fresh(_ stamp: Double, at now: Double) -> Bool {
+        stamp > 0 && now - stamp >= -0.02 && now - stamp < 0.10
+    }
+    static func restartDue(_ now: Double, _ lastGood: Double) -> Bool {
+        now - lastGood >= 1.2
+    }
+    // Keep a request alive while ARKit maps the room. Never combine poses
+    // from different tracking origins or wait forever for usable frames.
+    struct Calibration {
+        private(set) var deadline: Double?
+        private(set) var began: Double?
+        var active: Bool { deadline != nil }
+        mutating func request(at now: Double) { deadline = now + 30; began = nil }
+        mutating func lostTracking() { began = nil }
+        mutating func tracked(at now: Double) {
+            if active && began == nil { began = now }
+        }
+        mutating func expire(at now: Double) -> Bool {
+            guard let deadline, now >= deadline else { return false }
+            self = Calibration()
+            return true
+        }
+    }
     static func interval(_ stamp:Double,after previous:inout Double)->Double {
         guard stamp.isFinite && stamp>0 else { previous=0;return -1 }
         let elapsed=stamp-previous
@@ -114,6 +162,19 @@ struct AirMotion {
         var previous=0.0
         let samples=[100.0,100.016,100.016,102.0,102.016].map{interval($0,after:&previous)}
         tests.append(("Gap recovery",samples[0]<0 && samples[1]>0 && samples[2]==0 && samples[3]<0 && samples[4]>0))
+        let timing = fresh(10,at:10.02) && !fresh(10,at:10.5) && !fresh(.nan,at:10)
+        tests.append(("Gyro watchdog",timing && !restartDue(10.1,10) && restartDue(11.3,10)))
+        var setup = Calibration()
+        setup.request(at:10)
+        setup.lostTracking()
+        setup.tracked(at:13)
+        let initialized = setup.began == 13
+        setup.lostTracking()
+        let reset = setup.began == nil && setup.active
+        setup.tracked(at:19)
+        let resumed = setup.began == 19 && !setup.expire(at:20)
+        let expired = setup.expire(at:41)
+        tests.append(("Tip setup recovery",initialized && reset && resumed && expired && !setup.active))
         return tests
     }
     static func intentional(_ x: Double,_ y: Double)->Bool { x*x+y*y >= 144 }
@@ -131,6 +192,9 @@ struct AirMotion {
 
 final class Pointer: NSObject, ARSessionDelegate {
     private var camera:ARSession?
+    private var cameraMessage = ""
+    private var interrupted = false
+    private var requestingPermission = false
     var precision=false {
         didSet { if !precision { releaseCamera() } }
     }
@@ -138,7 +202,7 @@ final class Pointer: NSObject, ARSessionDelegate {
         camera?.delegate=nil
         camera?.pause()
         camera=nil
-        ready=false;pendingFit=false;began=nil;fit=PivotFit();center()
+        interrupted=false;ready=false;calibration=AirMotion.Calibration();fit=PivotFit();center()
     }
     private let air = CMMotionManager()
     private var sampleTime=0.0
@@ -171,14 +235,15 @@ final class Pointer: NSObject, ARSessionDelegate {
         }
     }
     private func rotate(_ active:Bool,_ fine:Bool){
-        guard let m=air.deviceMotion,CACurrentMediaTime()-m.timestamp<0.2 else{airReady=false;sampleTime=0;response.reset();speed = .zero
-            if running && air.isDeviceMotionAvailable && CACurrentMediaTime()-lastGood>1.2 {
-                lastGood=CACurrentMediaTime();restarts+=1
+        let now = CACurrentMediaTime()
+        guard let m=air.deviceMotion,AirMotion.fresh(m.timestamp,at:now) else{airReady=false;sampleTime=0;response.reset();speed = .zero
+            if running && air.isDeviceMotionAvailable && AirMotion.restartDue(now,lastGood) {
+                lastGood=now;restarts+=1
                 air.stopDeviceMotionUpdates()
                 air.startDeviceMotionUpdates(using:.xArbitraryZVertical)
             }
             return}
-        airReady=true;lastGood=CACurrentMediaTime()
+        airReady=true;lastGood=now
         let dt=AirMotion.interval(m.timestamp,after:&sampleTime)
         guard active,!fitting else{response.reset();speed = .zero;return}
         if dt==0 {return}
@@ -193,8 +258,7 @@ final class Pointer: NSObject, ARSessionDelegate {
     private var basis: simd_float3x3?
     private var residue = SIMD3<Float>.zero
     private var fit = PivotFit()
-    private var began: TimeInterval?
-    private var pendingFit = false
+    private var calibration = AirMotion.Calibration()
     private var note = ""
     private var noteUntil = 0.0
     private var lastFrame = 0.0
@@ -205,7 +269,7 @@ final class Pointer: NSObject, ARSessionDelegate {
     var count = SIMD3<Int32>.zero
     private(set) var status = "Hold to move"
     private(set) var ready = false
-    var fitting: Bool { pendingFit || began != nil }
+    var fitting: Bool { calibration.active }
     var calibrated: Bool { UserDefaults.standard.object(forKey:"tip") != nil }
     override init() {
         super.init()
@@ -216,70 +280,103 @@ final class Pointer: NSObject, ARSessionDelegate {
     }
     func start() {
         running=true;lastGood=CACurrentMediaTime();ready=false;sampleTime=0;lastFrame=0;lastUpdate=CACurrentMediaTime()
+        airReady=false;interrupted=false;cameraMessage="";noteUntil=0;center()
         if air.isDeviceMotionAvailable && !air.isDeviceMotionActive {
             air.deviceMotionUpdateInterval=1.0/60.0
             air.startDeviceMotionUpdates(using:.xArbitraryZVertical)
         }
         guard precision else { status="Gyro only";return }
-        guard ARWorldTrackingConfiguration.isSupported else { status="Gyro";return }
+        guard ARWorldTrackingConfiguration.isSupported else { cameraMessage="Camera tracking unavailable";status=cameraMessage;return }
         if AVCaptureDevice.authorizationStatus(for:.video) == .notDetermined {
+            cameraMessage="Allow camera for precision"
+            guard !requestingPermission else { return }
+            requestingPermission=true
             AVCaptureDevice.requestAccess(for:.video) { [weak self] _ in
-                DispatchQueue.main.async { if self?.running == true && self?.precision == true && self?.camera == nil { self?.start() } }
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    self.requestingPermission=false
+                    if self.running && self.precision && self.camera == nil { self.start() }
+                }
             }
             return
         }
-        guard AVCaptureDevice.authorizationStatus(for:.video) == .authorized else {status = "Allow camera in Settings"; return}
+        guard AVCaptureDevice.authorizationStatus(for:.video) == .authorized else {
+            cameraMessage="Allow Camera in Settings";status=cameraMessage;return
+        }
         status = "Move gently to map room"
         let config = ARWorldTrackingConfiguration()
         config.worldAlignment = .gravity
         let session=camera ?? ARSession()
         camera=session;session.delegate=self
         session.run(config, options: [.resetTracking, .removeExistingAnchors])
-        center()
+        loseTracking()
     }
     func stop() {
         air.stopDeviceMotionUpdates();sampleTime=0;running = false; releaseCamera()
     }
     func center() { response.reset();speed = .zero;carry = .zero;sampleTime=0; previous = nil; basis = nil; residue = .zero }
     func calibrate() {
-        guard precision,camera != nil else {return}
-        fit = PivotFit(); pendingFit = true; began = nil; center()
+        guard precision else {return}
+        guard camera != nil else {
+            status = cameraMessage.isEmpty ? "Camera unavailable" : cameraMessage
+            return
+        }
+        fit=PivotFit();calibration.request(at:CACurrentMediaTime());noteUntil=0;center()
+        status="Move gently to map room"
     }
     func resetTip() {
         UserDefaults.standard.removeObject(forKey:"tip"); tip = SIMD3(-0.0817,0,0); center()
     }
-    func session(_ session: ARSession, didFailWithError error: Error) { guard camera===session else{return};releaseCamera();status="Gyro active" }
-    func sessionWasInterrupted(_ session: ARSession) { ready = false; center(); status = "Camera interrupted" }
+    private func loseTracking() {
+        ready=false;previous=nil;basis=nil;residue = .zero
+        calibration.lostTracking()
+        if !fit.poses.isEmpty { fit=PivotFit() }
+    }
+    func session(_ session: ARSession, didFailWithError error: Error) {
+        guard camera===session else{return}
+        releaseCamera();cameraMessage="Camera failed · Retry in Tune";status=cameraMessage
+    }
+    func sessionWasInterrupted(_ session: ARSession) {
+        guard camera===session else{return}
+        interrupted=true;loseTracking();center();status="Camera interrupted"
+    }
     func sessionInterruptionEnded(_ session: ARSession) { if running && precision && camera===session { start() } }
     func update(held: Bool, fine: Bool) {
         guard running else{return}
-        let moving = held && CACurrentMediaTime()>=resumeAfter
-        rotate(moving,fine)
-        let fallback = airReady ? "Gyro active" : "Swipe to move"
-        guard precision,let f=camera?.currentFrame else {
-            status = !held ? "Motion paused" : !airReady ? (pauseOnly ? "Waiting for gyro" : "Swipe to move") : precision ? "Gyro active · Camera idle" : "Gyro only · Camera off"
-            previous=nil;return
-        }
         let now = CACurrentMediaTime()
-        if !moving { previous = nil; residue = .zero }
-        guard f.timestamp != lastFrame else {
-            if now - lastUpdate > 0.15 { ready = false; previous = nil; status=fallback;pendingFit=false;began=nil }
+        if calibration.expire(at:now) {
+            fit=PivotFit();center();note="Tip timed out · Retry in Tune";noteUntil=now+4
+        }
+        let moving = held && now>=resumeAfter
+        rotate(moving,fine)
+        let fallback = airReady ? "Gyro active" : (pauseOnly ? "Waiting for gyro" : "Swipe to move")
+        let waiting = now < noteUntil ? note : fitting ? "Map room · Move gently" : !held ? "Motion paused" : "Move gently · " + fallback
+        guard precision else {
+            status = !held ? "Motion paused" : airReady ? "Gyro only · Camera off" : fallback
             return
         }
-        if now-lastUpdate>0.15 {previous=nil}
+        guard !interrupted, let f=camera?.currentFrame else {
+            loseTracking()
+            status = interrupted ? "Camera interrupted" : cameraMessage.isEmpty ? waiting : cameraMessage
+            return
+        }
+        if !moving { previous = nil; residue = .zero }
+        guard f.timestamp != lastFrame else {
+            if now - lastUpdate > 0.15 {loseTracking();status=waiting}
+            return
+        }
+        if now-lastUpdate>0.15 || f.timestamp<lastFrame || f.timestamp-lastFrame>0.15 {loseTracking()}
         lastFrame = f.timestamp; lastUpdate = now
         guard case .normal = f.camera.trackingState else {
-            ready=false;previous=nil;basis=nil;residue = .zero;status=fallback
-            if began != nil || pendingFit { pendingFit = false }
-            began = nil; fit = PivotFit(); return
+            loseTracking();status=waiting;return
         }
         ready = true
         let m = f.camera.transform
         func xyz(_ v: SIMD4<Float>) -> SIMD3<Float> { SIMD3(v.x,v.y,v.z) }
         let r = simd_float3x3(columns:(xyz(m.columns.0),xyz(m.columns.1),xyz(m.columns.2)))
         let t = xyz(m.columns.3)
-        if pendingFit { pendingFit = false; began = now }
-        if let start = began {
+        calibration.tracked(at:now)
+        if let start = calibration.began {
             let elapsed = now - start
             status = elapsed < 3 ? "Set tip • \(Int(ceil(3-elapsed)))" : "Pivot in two directions • \(max(0,Int(ceil(8-elapsed))))"
             if elapsed >= 3 { fit.poses.append((r,t)) }
@@ -289,7 +386,7 @@ final class Pointer: NSObject, ARSessionDelegate {
                     UserDefaults.standard.set([tip.x,tip.y,tip.z],forKey:"tip")
                     note = "Tip calibrated"
                 } else { note = "Unsteady tip • try again" }
-                noteUntil = now + 3; began = nil; fit = PivotFit(); center()
+                noteUntil = now + 3; calibration=AirMotion.Calibration(); fit = PivotFit(); center()
             }
             return
         }

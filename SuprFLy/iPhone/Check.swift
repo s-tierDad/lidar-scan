@@ -109,3 +109,19 @@ for m:UInt8 in [1,2,3] {
     }
 }
 print("PASS: 1800 neutral menu reports, all modes")
+
+for (name,value) in Report.checks() {precondition(value,name);print("PASS: "+name)}
+for mode:UInt8 in [1,2,3] {
+    var replay=Report.Stream()
+    var state=Report.resting(mode,.zero)
+    for tick in 0..<72000 {
+        let cycle=tick%600
+        state.mouse.x &+= 5
+        state.buttons=cycle>=290 && cycle<=382 ? 1 : 0
+        if cycle>=300 && cycle<380 {continue}
+        let v=replay.prepare(state,at:Double(tick)/60)
+        if cycle>=380 && cycle<=383 {precondition(v.buttons==0)}
+        if cycle==290 {precondition(v.buttons==1)}
+    }
+}
+print("PASS: 360 held-button interruptions over 216000 simulated ticks")

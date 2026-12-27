@@ -5,6 +5,28 @@ import Network
 import Darwin
 
 struct Report {
+    static func checks()->[(String,Bool)] {
+        var s=Stream()
+        var r=Report.resting(3,SIMD3(8000,-8000,3))
+        let first=s.prepare(r,at:1)
+        r.mouse.x+=4
+        let second=s.prepare(r,at:1.02)
+        r.mouse.x+=6000;r.buttons=1
+        let gap=s.prepare(r,at:3)
+        let held=s.prepare(r,at:3.02)
+        r.buttons=0
+        _=s.prepare(r,at:3.04)
+        r.mouse.x+=7
+        let resumed=s.prepare(r,at:3.06)
+        var q=Backpressure()
+        q.begin(0);q.begin(1)
+        let timeout=q.stalled(0.5) && !q.expired(1.9) && q.expired(2)
+        q.clear()
+        return [("Neutral start",first.mouse == .zero && second.mouse.x==4),
+                ("Reconnect without jump",gap.mouse==second.mouse && resumed.mouse.x==11),
+                ("Release before rearming",gap.buttons==0 && held.buttons==0),
+                ("Bluetooth stall timer",timeout && !q.blocked)]
+    }
     var mode: UInt8 = 0
     var buttons: UInt16 = 0
     var lt: UInt8 = 0, rt: UInt8 = 0
@@ -15,6 +37,40 @@ struct Report {
         r.mode=mode
         if mode==3 { r.mouse=count }
         return r
+    }
+    // Keep a separate cumulative cursor for the wire. Motion while disconnected
+    // or in local practice must never be delivered as one jump on reconnect.
+    struct Stream {
+        private var previous:SIMD3<Int32>?
+        private var cursor=SIMD3<Int32>.zero
+        private var last:Double?
+        private var disarmed=true
+        mutating func interrupt() { last=nil; previous=nil; disarmed=true }
+        mutating func prepare(_ input:Report, at now:Double)->Report {
+            if last.map({now-$0>0.25}) ?? true { interrupt() }
+            last=now
+            let idle=Report.resting(input.mode,cursor)
+            if disarmed {
+                disarmed=input.buttons != 0 || input.lt != 0 || input.rt != 0
+                previous=input.mode==3 ? input.mouse : nil
+                return idle
+            }
+            var out=input
+            if input.mode==3 {
+                if let start=previous { cursor = cursor &+ (input.mouse &- start) }
+                previous=input.mouse
+                out.mouse=cursor
+            } else {previous=nil}
+            return out
+        }
+    }
+    struct Backpressure {
+        private var since:Double?
+        var blocked:Bool { since != nil }
+        mutating func begin(_ t:Double) { if since==nil {since=t} }
+        mutating func clear() { since=nil }
+        func stalled(_ t:Double)->Bool { since.map{t-$0>=0.4} ?? false }
+        func expired(_ t:Double)->Bool { since.map{t-$0>=2} ?? false }
     }
     func bytes(_ n: Int) -> [UInt8] {
         func lo(_ x: Int) -> UInt8 { UInt8(truncatingIfNeeded: x) }
@@ -89,8 +145,10 @@ final class LocalLink {
             switch state{
             case .ready:self.receive(c);self.ping()
             case .waiting(_):
+                self.confirmed=false;self.acked=0;self.pending=0
                 self.status="Check Wi-Fi";self.detail="Check Wi-Fi and allow Local Network access in Settings for SuprFLy."
             case .failed(_):
+                self.confirmed=false;self.acked=0;self.pending=0;self.connection=nil;c.cancel()
                 self.status="No route";self.detail="Check Wi-Fi. Choose a fresh Wi-Fi code on Windows."
             default:break
             }
@@ -105,7 +163,7 @@ final class LocalLink {
         c.receiveMessage { [weak self,weak c] data,_,_,error in
             guard let self,let c,self.connection === c else{return}
             if error != nil {
-                self.confirmed=false;self.status="No reply";self.detail="Check the network and Windows receiver."
+                self.confirmed=false;self.acked=0;self.pending=0;self.status="No reply";self.detail="Check the network and Windows receiver."
                 self.connection=nil;c.cancel();self.start=self.now;return
             }
             if let d=data {
@@ -268,7 +326,14 @@ final class Link: NSObject, CBPeripheralManagerDelegate {
     private var published:CBMutableService?
     private var peer: CBCentral?
     private var subscribers = Set<UUID>()
-    private var blocked = false
+    private var queue=Report.Backpressure()
+    private var stream=Report.Stream()
+    private(set) var recoveries=0
+    private(set) var lastOutput:Double?
+    var route:String { lan != nil || local != nil ? "Wi-Fi" : direct ? "Auto pair" : configured ? "Bluetooth" : "Offline" }
+    var stalled:Bool { queue.stalled(now) }
+    var outputAge:Double? { lastOutput.map{max(0,now-$0)} }
+    var reportNumber:Int { serial }
     private var current = Report()
     private var label = "Link PC"
     private var local: LocalLink?
@@ -279,16 +344,25 @@ final class Link: NSObject, CBPeripheralManagerDelegate {
     private let directID=CBUUID(string:"27b10003-f8f7-45eb-9606-47d710514142")
     var compare:String? {candidate==nil ? nil : PairTarget(code:code).digits}
     var hint:String? {
-        if let n=compare{return "Match "+n+" on PC, then tap Pair"}
-        if direct && peer==nil{return "Open Bluetooth in SuprFLy Link 3"}
-        return lan?.hint
+        if let n=compare{return "Compare "+n+" on PC"}
+        if let hint=lan?.hint {return hint}
+        if stalled {return "Signal stalled · Retrying"}
+        if !configured {return "Tap Link PC to connect"}
+        if isLinked {return nil}
+        switch status {
+        case "No PC","Wrong key","Retry link","BLE error","Rescan":return "Tap Link for a fresh code"
+        case "Bluetooth off","Check Bluetooth","Check BLE":return "Turn Bluetooth on"
+        case "BLE denied":return "Allow Bluetooth in Settings"
+        case "BLE search":return direct ? "Use Auto pair on PC" : "Looking for your PC…"
+        default:return status
+        }
     }
     func bluetooth(){
         disconnect()
         direct=true;retry=false;start=now;serial=0;code=""
         if manager==nil {manager=CBPeripheralManager(delegate:self,queue:.main)}
         else if manager.state == .poweredOn {publish()}
-        if manager.state != .poweredOn {label="Check BLE"}
+        if manager.state != .poweredOn {label=manager.state == .unauthorized ? "BLE denied" : "Bluetooth off"}
     }
     func approve(_ digits:String){
         guard direct,let c=candidate,compare==digits else{return}
@@ -299,24 +373,27 @@ final class Link: NSObject, CBPeripheralManagerDelegate {
     private var start=0.0
     private var retry=false
     private var now:Double {ProcessInfo.processInfo.systemUptime}
-    var status:String {lan?.status ?? local?.status ?? label}
+    var status:String {stalled ? "Retrying…" : lan?.status ?? local?.status ?? label}
     var detail:String {
         if let n=compare {return "Only accept if your PC shows "+n+". Otherwise disconnect."}
+        if stalled {return "Bluetooth stopped accepting updates. Retrying automatically. Check Enable controls on the PC once it returns."}
         if let lan{return lan.detail}
         if let local {return local.detail}
         switch label {
         case "No PC":return "No Bluetooth handshake. Check the PC adapter or choose Wi-Fi on Windows and scan the new code."
-        case "BLE search":return "Advertising on Bluetooth. Windows has not subscribed yet."
+        case "Bluetooth off","Check Bluetooth","Check BLE":return "Turn Bluetooth on in iPhone Settings and on the PC."
+        case "BLE error","Retry link":return "Bluetooth could not start. Turn Bluetooth on, then use a fresh code."
+        case "BLE search":return direct ? "Choose Auto pair in Windows Link. Check both screens for the same six digits." : "Keep Link open on the PC with the same Bluetooth code showing. If it stays here, choose New code and scan again."
         case "PC found":return "Windows subscribed. Waiting for the session key."
-        case "BLE linked":return "Windows verified the session. Check the input preview on your PC."
+        case "BLE linked":return "Check the Windows preview, then choose Enable controls. If the pointer stops, pause and enable controls again."
         case "BLE denied":return "Allow Bluetooth in iPhone Settings or scan a Windows Wi-Fi code."
         case "Wrong key":return "Start a new session on the PC and scan its new code."
-        default:return "Choose Bluetooth here and on Windows. Use the QR scanner for Wi-Fi."
+        default:return "Open SuprFLy Link on Windows. Select Bluetooth, then scan the code shown on your PC."
         }
     }
     private let streamID = CBUUID(string: "27b10001-f8f7-45eb-9606-47d710514142")
     private let helloID = CBUUID(string: "27b10002-f8f7-45eb-9606-47d710514142")
-    var isLinked: Bool { peer != nil || (lan?.acked ?? 0)>0 || (local?.acked ?? 0)>0 }
+    var isLinked: Bool { (peer != nil && !stalled) || (lan?.confirmed == true && (lan?.acked ?? 0)>0) || (local?.confirmed == true && (local?.acked ?? 0)>0) }
     var configured: Bool { direct || key != nil }
 
     func pair(_ token: String) {
@@ -331,7 +408,7 @@ final class Link: NSObject, CBPeripheralManagerDelegate {
         if route.ip != nil {local=LocalLink(route);return}
         if manager == nil { manager = CBPeripheralManager(delegate: self, queue: .main) }
         else { publish() }
-        if manager.state != .poweredOn { label = "Check Bluetooth" }
+        if manager.state != .poweredOn { label = manager.state == .unauthorized ? "BLE denied" : "Bluetooth off" }
     }
     private func mac(_ data: Data) -> Data {
         Data(HMAC<SHA256>.authenticationCode(for: data, using: key!))
@@ -339,10 +416,10 @@ final class Link: NSObject, CBPeripheralManagerDelegate {
     private func clear() {
         if manager?.state == .poweredOn { manager.stopAdvertising(); manager.removeAllServices() }
         candidate=nil;authorized.removeAll();subscribers.removeAll()
-        peer = nil; input = nil; proof = nil; published=nil; blocked = false
+        peer = nil; input = nil; proof = nil; published=nil; queue.clear();stream.interrupt();lastOutput=nil
     }
     func disconnect() {
-        if isLinked {send(Report())}; local=nil;lan=nil;direct=false;accepted=nil;clear(); key = nil; label = "Link PC"
+        if isLinked {send(Report.resting(current.mode,current.mouse))}; local=nil;lan=nil;direct=false;accepted=nil;clear(); key = nil; label = "Link PC"
     }
     func peripheralManagerDidUpdateState(_ peripheral: CBPeripheralManager) {
         guard configured,local==nil && lan==nil else { return }
@@ -362,7 +439,7 @@ final class Link: NSObject, CBPeripheralManagerDelegate {
         published=service; manager.add(service)
     }
     func peripheralManager(_ peripheral: CBPeripheralManager, didAdd service: CBService, error: Error?) {
-        guard configured, local==nil && lan==nil, service.uuid == published?.uuid else { return }
+        guard configured, local==nil && lan==nil, service === published else { return }
         guard error == nil else { label = "BLE error"; return }
         let alias=direct ? "SuprFLy" : "SF"+mac(Data("name-v2".utf8)).prefix(3).map{String(format:"%02X",$0)}.joined()
         peripheral.startAdvertising([CBAdvertisementDataServiceUUIDsKey:[service.uuid],CBAdvertisementDataLocalNameKey:alias])
@@ -387,7 +464,7 @@ final class Link: NSObject, CBPeripheralManagerDelegate {
             }
             let next=d.map{String(format:"%02X",$0)}.joined()
             let known=(next==code && accepted==req.central.identifier)
-            if next != code {serial=0;accepted=nil;authorized.removeAll();peer=nil}
+            if next != code {serial=0;accepted=nil;authorized.removeAll();peer=nil;queue.clear();stream.interrupt()}
             code=next;key=SymmetricKey(data:Data(code.utf8));start=now
             peripheral.respond(to:req,withResult:.success)
             if known{authorized.insert(req.central.identifier);match(req.central)}
@@ -405,24 +482,32 @@ final class Link: NSObject, CBPeripheralManagerDelegate {
     }
     private func match(_ c:CBCentral){
         guard authorized.contains(c.identifier),subscribers.contains(c.identifier) else{return}
-        peer=c;blocked=false;label="BLE linked";retry=false
+        if peer?.identifier != c.identifier {stream.interrupt();queue.clear()}
+        peer=c;label="BLE linked";retry=false
         send(current)
     }
     func peripheralManager(_ peripheral: CBPeripheralManager, central: CBCentral, didUnsubscribeFrom characteristic: CBCharacteristic) {
         guard local==nil && lan==nil,characteristic.service?.uuid==published?.uuid else{return}
         authorized.remove(central.identifier);subscribers.remove(central.identifier);start=now
         if central.identifier == candidate?.identifier {candidate=nil;label="BLE search"}
-        if central.identifier == peer?.identifier { peer = nil; label = "BLE search" }
+        if central.identifier == peer?.identifier { peer = nil; queue.clear(); stream.interrupt(); label = "BLE search" }
     }
+    func resetBaseline(){stream.interrupt()}
     func send(_ report: Report) {
         current = report
         guard configured else{return}
         if let lan {
-            guard lan.ready() else{return}
+            guard lan.ready() else{if !lan.confirmed {stream.interrupt()};return}
         }else if let local {
-            guard local.ready() else{return}
+            guard local.ready() else{if !local.confirmed {stream.interrupt()};return}
         } else {
-            guard peer != nil,input != nil,!blocked else {
+            if queue.expired(now),peer != nil {
+                recoveries+=1
+                retry=false
+                publish()
+                return
+            }
+            guard peer != nil,input != nil,!queue.blocked else {
                 if candidate != nil {if now-start>85{disconnect()};return}
                 if peer==nil && manager?.state == .poweredOn && now-start>(direct ? 55 : 10) {
                     if retry {label="No PC"}
@@ -433,14 +518,20 @@ final class Link: NSObject, CBPeripheralManagerDelegate {
         }
         guard serial < 0xffffff else { local=nil;lan=nil;direct=false;clear();key=nil;label = "New session"; return }
         serial += 1
-        var data = Data(report.bytes(serial))
+        var next=stream
+        let outgoing=next.prepare(report,at:now)
+        var data = Data(outgoing.bytes(serial))
         data.append(contentsOf: mac(data).prefix(8))
+        if lan != nil || local != nil {stream=next;lastOutput=now}
         if let lan {lan.send(data,serial);return}
         if let local {local.send(data,serial);return}
         guard let target=peer,let characteristic=input else{return}
-        blocked = !manager.updateValue(data, for: characteristic, onSubscribedCentrals: [target])
+        if manager.updateValue(data, for: characteristic, onSubscribedCentrals: [target]){
+            stream=next;lastOutput=now
+        }else{queue.begin(now)}
     }
     func peripheralManagerIsReady(toUpdateSubscribers peripheral: CBPeripheralManager) {
-        blocked = false; if local==nil && lan==nil {send(current)}
+        guard local==nil,lan==nil,queue.blocked else{return}
+        queue.clear();send(current)
     }
 }
