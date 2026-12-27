@@ -5,9 +5,12 @@ on:
     paths: ['SuprFLy/iPhone/**', '.github/workflows/suprfly-iphone.yml']
 permissions:
   contents: read
+concurrency:
+  group: suprfly-ios-01-device-test
+  cancel-in-progress: true
 jobs:
   ios:
-    runs-on: macos-latest
+    runs-on: macos-15
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
@@ -42,11 +45,6 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  walkthrough:
-    runs-on: macos-latest
-    timeout-minutes: 12
-    steps:
-      - uses: actions/checkout@v4
       - name: Exercise the app in an iPhone simulator
         run: |
           set -euo pipefail
