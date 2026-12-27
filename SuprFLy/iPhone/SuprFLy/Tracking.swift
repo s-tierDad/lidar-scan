@@ -64,6 +64,47 @@ struct PivotFit {
 }
 
 struct AirMotion {
+    static let names=["Balanced","Steady","Fast"]
+    var style=0
+    private var velocity=SIMD3<Float>.zero
+    mutating func reset(){ velocity = .zero }
+    mutating func filter(_ delta:SIMD3<Float>,_ dt:Double)->SIMD3<Float> {
+        guard dt>0,dt<=0.075 else { reset();return .zero }
+        let seconds=Float(dt)
+        for i in 0..<3 {
+            let speed=delta[i]/seconds
+            guard speed.isFinite,speed != 0 else {velocity[i]=0;continue}
+            if velocity[i]*speed<0 {velocity[i]=0}
+            let tau:Float = style==1 ? 0.045 : style==2 ? 0.009 : 0.022
+            let weight=1-exp(-seconds*(1+min(5,abs(speed)/750))/tau)
+            velocity[i]+=(speed-velocity[i])*weight
+        }
+        return velocity*seconds
+    }
+    static func checks()->[(String,Bool)] {
+        var tests=[(String,Bool)]()
+        let g=SIMD3<Double>(0,0,-1)
+        let dt=1.0/60
+        let dx=step(SIMD3(0,0,-1),g,dt)
+        tests.append(("Flat wrist turn",dx.x>15 && dx.y==0))
+        tests.append(("Upright turn",step(SIMD3(0,-1,0),SIMD3(0,-1,0),dt)==dx))
+        tests.append(("Pitch",step(SIMD3(1,0,0),g,dt).y < -15))
+        tests.append(("Rest noise",step(SIMD3(0.009,0,0.008),g,dt) == .zero))
+        tests.append(("Thumb guard",!intentional(7,8) && intentional(0,13)))
+        tests.append(("Sensor gap",step(SIMD3(1,0,0),g,0.35) == .zero))
+        for style in 0...2 {
+            var f=AirMotion()
+            f.style=style
+            let start=f.filter(dx,dt).x
+            let turn=f.filter(-dx,dt).x
+            let stop=f.filter(.zero,dt)
+            tests.append((names[style]+" reversal",start>0 && turn<0 && stop == .zero))
+        }
+        let pos=SIMD3<Int32>(65000,-60000,10)
+        let idle=Report.resting(3,pos)
+        tests.append(("Menu hold",idle.mouse==pos && idle.buttons==0 && idle.bytes(1).count==12))
+        return tests
+    }
     static func intentional(_ x: Double,_ y: Double)->Bool { x*x+y*y >= 144 }
 
     static func step(_ rate: SIMD3<Double>,_ gravity: SIMD3<Double>,_ dt: Double)->SIMD3<Float> {
@@ -94,9 +135,16 @@ final class Pointer: NSObject, ARSessionDelegate {
     private var airReady=false
     private var lastGood=0.0
     private var resumeAfter=0.0
-    private var smooth=SIMD3<Float>.zero
+    var response=AirMotion()
+    var pauseOnly=false
+    private(set) var speed=SIMD3<Float>.zero
+    private(set) var restarts=0
+    func settleClick(_ down:Bool){
+        center()
+        resumeAfter=max(resumeAfter,CACurrentMediaTime()+(down ? 0.065 : 0.045))
+    }
     func clutch(_ down:Bool){
-        previous=nil;carry = .zero;residue = .zero;smooth = .zero;sampleTime=0
+        previous=nil;carry = .zero;residue = .zero;response.reset();speed = .zero;sampleTime=0
         resumeAfter=CACurrentMediaTime()+(down ? 0 : 0.095)
     }
     func swipe(_ dx:CGFloat,_ dy:CGFloat,fine:Bool) {
@@ -112,9 +160,9 @@ final class Pointer: NSObject, ARSessionDelegate {
         }
     }
     private func rotate(_ active:Bool,_ fine:Bool){
-        guard let m=air.deviceMotion,CACurrentMediaTime()-m.timestamp<0.2 else{airReady=false;sampleTime=0;smooth = .zero
+        guard let m=air.deviceMotion,CACurrentMediaTime()-m.timestamp<0.2 else{airReady=false;sampleTime=0;response.reset();speed = .zero
             if running && air.isDeviceMotionAvailable && CACurrentMediaTime()-lastGood>1.2 {
-                lastGood=CACurrentMediaTime()
+                lastGood=CACurrentMediaTime();restarts+=1
                 air.stopDeviceMotionUpdates()
                 air.startDeviceMotionUpdates(using:.xArbitraryZVertical)
             }
@@ -122,14 +170,13 @@ final class Pointer: NSObject, ARSessionDelegate {
         airReady=true;lastGood=CACurrentMediaTime()
         let dt=m.timestamp-sampleTime
         sampleTime=m.timestamp
-        guard active,!fitting else{smooth = .zero;return}
-        guard dt>0 && dt<=0.075 else{return}
+        guard active,!fitting else{response.reset();speed = .zero;return}
+        if dt==0 {return}
+        guard dt>0 && dt<=0.075 else{center();return}
         let v=m.rotationRate,g=m.gravity
         let movement=AirMotion.step(SIMD3(v.x,v.y,v.z),SIMD3(g.x,g.y,g.z),dt)
-        let weight=min(Float(0.94),0.42+simd_length(movement)*0.025)
-        smooth += (movement-smooth)*weight
-        if movement == .zero {smooth = .zero}
-        accumulate(smooth * (gain * (fine ? 0.3 : 1)))
+        speed=response.filter(movement,dt)
+        accumulate(speed * (gain * (fine ? 0.3 : 1)))
     }
     private var running = false
     private var previous: SIMD3<Float>?
@@ -183,7 +230,7 @@ final class Pointer: NSObject, ARSessionDelegate {
     func stop() {
         air.stopDeviceMotionUpdates();sampleTime=0;running = false; releaseCamera()
     }
-    func center() { smooth = .zero;carry = .zero;sampleTime=0; previous = nil; basis = nil; residue = .zero }
+    func center() { response.reset();speed = .zero;carry = .zero;sampleTime=0; previous = nil; basis = nil; residue = .zero }
     func calibrate() {
         guard precision,camera != nil else {return}
         fit = PivotFit(); pendingFit = true; began = nil; center()
@@ -200,7 +247,7 @@ final class Pointer: NSObject, ARSessionDelegate {
         rotate(moving,fine)
         let fallback = airReady ? "Gyro active" : "Swipe to move"
         guard precision,let f=camera?.currentFrame else {
-            status = !held ? "Motion paused" : !airReady ? "Swipe to move" : precision ? "Gyro active · Camera idle" : "Gyro only · Camera off"
+            status = !held ? "Motion paused" : !airReady ? (pauseOnly ? "Waiting for gyro" : "Swipe to move") : precision ? "Gyro active · Camera idle" : "Gyro only · Camera off"
             previous=nil;return
         }
         let now = CACurrentMediaTime()

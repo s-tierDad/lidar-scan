@@ -45,6 +45,8 @@ final class FlightController: UIViewController, DataScannerViewControllerDelegat
         pad.haptics = !defaults.bool(forKey:"quiet")
         pad.gyro.tilt = defaults.bool(forKey:"tilt")
         pad.gyro.inverted = defaults.bool(forKey:"invert")
+        pad.pointer.response.style = min(2,max(0,defaults.integer(forKey:"response5")))
+        pad.pointer.pauseOnly = defaults.object(forKey:"pauseOnly5") as? Bool ?? true
         pad.pointer.precision = defaults.bool(forKey:"cameraPrecision")
         pad.pointer.scroll = defaults.bool(forKey:"scroll")
         pad.gyro.gain = defaults.object(forKey:"gyroGain") as? Double ?? 1
@@ -64,11 +66,11 @@ final class FlightController: UIViewController, DataScannerViewControllerDelegat
         view.window?.windowScene?.requestGeometryUpdate(.iOS(interfaceOrientations:supportedInterfaceOrientations)) { _ in }
         pad.setNeedsLayout()
     }
-    func resume() { foreground = true; if isViewLoaded { start() } }
+    func resume() { foreground = true; if isViewLoaded { if modal { ticker.isPaused=false }; start() } }
     func pause() { foreground = false; if isViewLoaded { stop() } }
     private func stop() {
-        running = false; pad.releaseAll(); pad.link.send(Report())
-        pad.gyro.stop(); pad.pointer.stop(); ticker.isPaused = true
+        running = false; pad.releaseAll(); pad.link.send(Report.resting(pad.mode.rawValue,pad.pointer.count))
+        pad.gyro.stop(); pad.pointer.stop(); ticker.isPaused = !(foreground && modal)
         UIApplication.shared.isIdleTimerDisabled = false
     }
     private func start() {
@@ -81,7 +83,12 @@ final class FlightController: UIViewController, DataScannerViewControllerDelegat
         }
     }
     @objc private func frame() {
-        guard running else {return}
+        guard running else {
+            if foreground && modal && pad.link.isLinked {
+                pad.link.send(Report.resting(pad.mode.rawValue,pad.pointer.count))
+            }
+            return
+        }
         let state = pad.sample()
         pad.link.send(state)
         if UIApplication.shared.isIdleTimerDisabled != pad.link.isLinked {
@@ -125,6 +132,8 @@ final class FlightController: UIViewController, DataScannerViewControllerDelegat
         items[0].0 = "Haptics   ·   " + (p.haptics ? "On" : "Off")
         if p.mode == .mouse {
             items.append(("Sensitivity   ·   "+String(format:"%.2f×",p.pointer.gain),{[weak self] in self?.gain()}))
+            items.append(("Response   ·   "+AirMotion.names[p.pointer.response.style],{[weak self] in self?.responseMenu()}))
+            toggle("Centre pauses only",p.pointer.pauseOnly,"pauseOnly5"){p.pointer.pauseOnly=$0}
             toggle("Camera precision",p.pointer.precision,"cameraPrecision"){p.pointer.precision = $0}
             if p.pointer.precision {
             toggle("Depth scrolling",p.pointer.scroll,"scroll"){p.pointer.scroll = $0}
@@ -139,7 +148,24 @@ final class FlightController: UIViewController, DataScannerViewControllerDelegat
             }
             items.append(("Reset this layout",{p.reset()}))
         }
+        items.append(("Virtual test   /   5.0",{[weak self] in self?.lab()}))
         menu("Tune "+pad.mode.label,p.mode == .mouse ? "Gyro tracks wrist turns. Camera precision adds physical tip movement and uses more battery." : "Changes are saved on this iPhone.",items)
+    }
+    private func responseMenu(){
+        var options=[(String,()->Void)]()
+        for (i,name) in AirMotion.names.enumerated(){
+            options.append((name,{[weak self] in
+                self?.pad.pointer.response.style=i
+                self?.defaults.set(i,forKey:"response5")
+            }))
+        }
+        menu("Wrist response","Steady softens small jitters. Fast follows quick turns. Turn off Centre pauses only to swipe on the circle.",options)
+    }
+    private func lab(){
+        let tests=AirMotion.checks()
+        let n=tests.filter{$0.1}.count
+        let lines=tests.map{($0.1 ? "✓  " : "×  ")+$0.0}.joined(separator:"\n")
+        menu("Virtual test  ·  \(n)/\(tests.count)",lines+"\n\nSensor restarts this launch   \(pad.pointer.restarts)\nSynthetic input stays on this phone. Check live movement separately in Link.",[("Run again",{[weak self] in self?.lab()})])
     }
     private func gain() {
         let values: [Double] = [0.5,0.75,1,1.5,2,3]
@@ -163,7 +189,7 @@ final class FlightController: UIViewController, DataScannerViewControllerDelegat
             ("Enter session key",{[weak self] in self?.manual()})]
         if let n=pad.link.compare {items.insert(("Pair with "+n,{[weak self] in self?.pad.link.approve(n)}),at:0)}
         if pad.link.configured {items.append(("Disconnect",{[weak self] in self?.pad.link.disconnect()}))}
-        menu("SuprFLy 4  /  "+pad.link.status,pad.link.detail,items)
+        menu("SuprFLy 5.0  /  "+pad.link.status,pad.link.detail,items)
     }
     private func manual() {
         modal = true

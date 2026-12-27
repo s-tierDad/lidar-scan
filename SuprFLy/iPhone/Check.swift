@@ -74,3 +74,38 @@ precondition(!AirMotion.intentional(-11,0))
 precondition(AirMotion.intentional(0,12))
 precondition(AirMotion.intentional(-10,10))
 print("PASS: small thumb movements ignored and deliberate swipes detected")
+
+
+for (name,ok) in AirMotion.checks(){precondition(ok,name);print("PASS: "+name)}
+var frames=0
+for preset in 0...2 {
+    for hz in [30,60,90,120] {
+        var filter=AirMotion()
+        filter.style=preset
+        let interval=1.0/Double(hz)
+        var travel:Float=0
+        for i in 0..<(hz*600) {
+            let phase=i%(hz*10)
+            let rate:Double=phase<hz*4 ? -0.55 : phase<hz*8 ? 0.55 : 0.005
+            let raw=AirMotion.step(SIMD3(0,0,rate),flatG,interval)
+            let out=filter.filter(raw,interval)
+            precondition(out.x.isFinite && out.y==0 && out.z==0)
+            if phase>=hz*8 {precondition(out == .zero)}
+            else {precondition(out.x*raw.x>0)}
+            travel+=out.x
+            frames+=1
+        }
+        precondition(abs(travel)<1)
+        precondition(filter.filter(SIMD3(100,0,0),0.45) == .zero)
+    }
+}
+print("PASS: \(frames) simulated frames across 12 rate and response combinations")
+for m:UInt8 in [1,2,3] {
+    let idle=Report.resting(m,SIMD3(8192,-5,0))
+    for n in 1...600 {
+        let bytes=idle.bytes(n)
+        precondition(bytes[0]==m && bytes[4]==0 && bytes[5]==0)
+        precondition(bytes.suffix(6)==idle.bytes(0).suffix(6))
+    }
+}
+print("PASS: 1800 neutral menu reports, all modes")

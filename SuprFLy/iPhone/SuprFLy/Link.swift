@@ -10,6 +10,12 @@ struct Report {
     var lt: UInt8 = 0, rt: UInt8 = 0
     var left = SIMD2<Double>.zero, right = SIMD2<Double>.zero
     var mouse = SIMD3<Int32>.zero
+    static func resting(_ mode:UInt8,_ count:SIMD3<Int32>)->Report {
+        var r=Report()
+        r.mode=mode
+        if mode==3 { r.mouse=count }
+        return r
+    }
     func bytes(_ n: Int) -> [UInt8] {
         func lo(_ x: Int) -> UInt8 { UInt8(truncatingIfNeeded: x) }
         func axis(_ v: Double) -> UInt8 { lo(Int((max(-1, min(1, v)) * 127).rounded())) }

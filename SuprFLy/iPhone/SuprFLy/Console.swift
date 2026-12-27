@@ -1,4 +1,5 @@
 import UIKit
+import simd
 
 enum Mode: UInt8, CaseIterable {
     case pad = 1, gyro, mouse
@@ -51,7 +52,7 @@ final class Console: UIView {
     func reset() { UserDefaults.standard.removeObject(forKey: layoutName); releaseAll(); setNeedsLayout() }
     func sample() -> Report {
         var r = Report()
-        guard !editing else {return r}
+        guard !editing else {return Report.resting(mode.rawValue,pointer.count)}
         r.mode = mode.rawValue
         let d = down
         if mode == .mouse {
@@ -141,6 +142,7 @@ final class Console: UIView {
             }
             if down.contains(k.id) {continue}
             if !editing && k.id == "center" { pointer.center(); gyro.center(); continue }
+            if k.id.hasPrefix("mc"){pointer.settleClick(true)}
             if k.id=="track"{swiping=false;pointer.clutch(true)}
             touches[token] = k.id;start[token] = CGPoint(x:p.x-k.center.x,y:p.y-k.center.y)
             if !editing && ["LS","RS"].contains(k.id) {stick(k,p)}
@@ -152,7 +154,7 @@ final class Console: UIView {
             let token = ObjectIdentifier(t), p = t.location(in:self)
             guard let id = touches[token],let i = keys.firstIndex(where:{$0.id==id}) else {continue}
             var k = keys[i]
-            if id=="track" && !editing,let old=start[token] {
+            if id=="track" && !editing && !pointer.pauseOnly,let old=start[token] {
                 let next=CGPoint(x:p.x-k.center.x,y:p.y-k.center.y)
                 if !swiping {
                     guard AirMotion.intentional(Double(next.x-old.x),Double(next.y-old.y)) else {continue}
@@ -168,7 +170,7 @@ final class Console: UIView {
     private func finish(_ set:Set<UITouch>) {
         for t in set {
             let token = ObjectIdentifier(t)
-            if let id = touches.removeValue(forKey:token) {axes[id] = nil;if id=="track"{swiping=false;pointer.clutch(false)}}
+            if let id = touches.removeValue(forKey:token) {axes[id] = nil;if id.hasPrefix("mc"){pointer.settleClick(false)};if id=="track"{swiping=false;pointer.clutch(false)}}
             start[token] = nil
         }
         if editing {
@@ -245,8 +247,13 @@ final class Console: UIView {
             } else if k.id == "track" {
                 ring(p,r,slate,outline,2)
                 for i in 1...3 {ring(p,r*CGFloat(i)/4,.clear,active.withAlphaComponent(0.2))}
-                ring(p,14*s,pressed ? mint : ink,mint,2)
-                label(pressed ? "SWIPE TO MOVE" : k.title,CGPoint(x:p.x,y:p.y+61*s),16*s,active,.bold)
+                let v=pointer.speed
+                let factor=CGFloat(44)*s/max(24,CGFloat(simd_length(v)))
+                let dot=CGPoint(x:p.x+CGFloat(v.x)*factor,y:p.y+CGFloat(v.y)*factor)
+                ring(dot,14*s,pressed ? amber : ink,pressed ? amber : mint,2)
+                ring(dot,5*s,mint,.clear)
+                label(AirMotion.names[pointer.response.style].uppercased()+"  /  "+String(format:"%.2f×",pointer.gain),CGPoint(x:p.x,y:p.y+100*s),11*s,faded,.bold)
+                label(pressed ? (pointer.pauseOnly ? "RELEASE TO AIM" : "SWIPE TO MOVE") : k.title,CGPoint(x:p.x,y:p.y+61*s),16*s,active,.bold)
                 label(pressed ? (swiping ? "TRACKPAD" : "PAUSED") : (pointer.precision ? "MOVE OR TILT" : "TURN OR TILT"),CGPoint(x:p.x,y:p.y-61*s),12*s,faded)
             } else {
                 let path = UIBezierPath(roundedRect:k.frame,cornerRadius:k.round ? r : min(17,k.size.height*0.36))
