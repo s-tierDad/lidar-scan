@@ -289,7 +289,7 @@ final class FlightController: UIViewController, DataScannerViewControllerDelegat
         deck.note("Pivot gently left and right, then forward and back. Keep the top centre fixed throughout.")
         if AVCaptureDevice.authorizationStatus(for:.video) == .denied || AVCaptureDevice.authorizationStatus(for:.video) == .restricted {
             deck.note("Allow camera access, then come back here to calibrate.")
-            deck.button("Open iPhone settings","gear",primary:true){_ in
+            deck.button("Open iPhone settings","gear",primary:true){
                 if let url=URL(string:UIApplication.openSettingsURLString){UIApplication.shared.open(url)}
             }
         } else {
@@ -342,7 +342,7 @@ final class FlightController: UIViewController, DataScannerViewControllerDelegat
             deck.button("Virtual test and diagnostics","waveform.path.ecg"){[weak self] in self?.lab()}
         } else if l.configured {
             if l.status=="BLE denied" {
-                deck.button("Open iPhone settings","gear"){_ in
+                deck.button("Open iPhone settings","gear"){
                     if let url=URL(string:UIApplication.openSettingsURLString){UIApplication.shared.open(url)}
                 }
             }
