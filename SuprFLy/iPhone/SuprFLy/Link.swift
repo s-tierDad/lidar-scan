@@ -333,7 +333,6 @@ final class Link: NSObject, CBPeripheralManagerDelegate {
     var route:String { lan != nil || local != nil ? "Wi-Fi" : direct ? "Auto pair" : configured ? "Bluetooth" : "Offline" }
     var stalled:Bool { queue.stalled(now) }
     var outputAge:Double? { lastOutput.map{max(0,now-$0)} }
-    var reportNumber:Int { serial }
     private var current = Report()
     private var label = "Link PC"
     private var local: LocalLink?
@@ -439,7 +438,7 @@ final class Link: NSObject, CBPeripheralManagerDelegate {
         published=service; manager.add(service)
     }
     func peripheralManager(_ peripheral: CBPeripheralManager, didAdd service: CBService, error: Error?) {
-        guard configured, local==nil && lan==nil, service === published else { return }
+        guard configured, local==nil && lan==nil, service.uuid == published?.uuid else { return }
         guard error == nil else { label = "BLE error"; return }
         let alias=direct ? "SuprFLy" : "SF"+mac(Data("name-v2".utf8)).prefix(3).map{String(format:"%02X",$0)}.joined()
         peripheral.startAdvertising([CBAdvertisementDataServiceUUIDsKey:[service.uuid],CBAdvertisementDataLocalNameKey:alias])

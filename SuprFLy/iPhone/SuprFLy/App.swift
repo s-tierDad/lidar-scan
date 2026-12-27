@@ -101,7 +101,10 @@ final class FlightController: UIViewController, DataScannerViewControllerDelegat
         UIApplication.shared.isIdleTimerDisabled=pad.link.isLinked
         if !pad.editing {
             if pad.mode == .gyro { pad.gyro.start() }
-            if pad.mode == .mouse { pad.pointer.start() }
+            if pad.mode == .mouse {
+                pad.pointer.start()
+                if calibrateWhenActive {calibrateWhenActive=false;pad.pointer.calibrate()}
+            }
         }
     }
     @objc private func frame(){
@@ -111,13 +114,15 @@ final class FlightController: UIViewController, DataScannerViewControllerDelegat
             let report=pad.sample()
             pad.link.send(practiceBase==nil ? report : idle)
             if UIApplication.shared.isIdleTimerDisabled != pad.link.isLinked { UIApplication.shared.isIdleTimerDisabled=pad.link.isLinked }
-            pad.setNeedsDisplay()
+            // Send at display rate. Redraw a static pad only on touch or link changes.
+            if pad.mode != .pad || now>=nextStatus {pad.setNeedsDisplay()}
         } else if modal && pad.link.configured && now>=nextPulse {
             nextPulse=now+0.06
             pad.link.send(idle)
         }
         if now < nextStatus {return}
         nextStatus=now+0.15
+        if running && pad.editing {pad.setNeedsDisplay()}
         if wasLinked != pad.link.isLinked {
             wasLinked=pad.link.isLinked
             if wasLinked {
@@ -136,7 +141,7 @@ final class FlightController: UIViewController, DataScannerViewControllerDelegat
     }
     private func choose(_ id:String){
         guard !modal,!scanning else{return}
-        if id=="practice" {endPractice();options();return}
+        if id=="practice" {options();return}
         if id.hasPrefix("mode"),let index=Int(id.suffix(1)),index<Mode.allCases.count {
             let next=Mode.allCases[index]
             guard next != pad.mode else{return}
@@ -282,8 +287,28 @@ final class FlightController: UIViewController, DataScannerViewControllerDelegat
         deck.note("Rest the middle of the phone’s top edge against a fixed point. Hold it there.")
         deck.heading("Next 5 seconds")
         deck.note("Pivot gently left and right, then forward and back. Keep the top centre fixed throughout.")
-        deck.button("Start calibration","viewfinder",primary:true){[weak self] in self?.dismissDeck();self?.pad.pointer.calibrate()}
+        if AVCaptureDevice.authorizationStatus(for:.video) == .denied || AVCaptureDevice.authorizationStatus(for:.video) == .restricted {
+            deck.note("Allow camera access, then come back here to calibrate.")
+            deck.button("Open iPhone settings","gear",primary:true){_ in
+                if let url=URL(string:UIApplication.openSettingsURLString){UIApplication.shared.open(url)}
+            }
+        } else {
+            deck.button("Start calibration","viewfinder",primary:true){[weak self] in self?.requestCalibration()}
+        }
         deck.button("Return to Tune","chevron.left"){[weak self] in self?.options()}
+    }
+    private var calibrateWhenActive=false
+    private func requestCalibration(){
+        if AVCaptureDevice.authorizationStatus(for:.video) == .notDetermined {
+            AVCaptureDevice.requestAccess(for:.video){ [weak self] granted in
+                DispatchQueue.main.async {
+                    guard let self,self.modal,self.deck.page=="tip" else{return}
+                    if granted {self.requestCalibration()} else {self.calibrationHelp()}
+                }
+            }
+            return
+        }
+        calibrateWhenActive=true;dismissDeck()
     }
     private var signature:String {
         let l=pad.link
@@ -323,7 +348,7 @@ final class FlightController: UIViewController, DataScannerViewControllerDelegat
             }
             deck.note("Leave the app open. You can tap Done while it connects.")
         }
-        deck.button(l.configured ? "Scan a new PC code" : "Scan PC code","qrcode.viewfinder",primary:!l.isLinked){[weak self] in self?.scan()}
+        deck.button(l.configured ? "Scan a new PC code" : "Scan Bluetooth or Wi-Fi QR","qrcode.viewfinder",primary:!l.isLinked){[weak self] in self?.scan()}
         if !l.isLinked {
             deck.button("Bluetooth Auto pair","antenna.radiowaves.left.and.right"){[weak self] in
                 self?.pad.link.bluetooth();self?.linkMenu()

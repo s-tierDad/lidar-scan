@@ -34,6 +34,8 @@ final class Console: UIView {
     private var score=0
     private var missUntil=0.0
     private var savedField=CGRect.zero
+    private var grid=CGMutablePath()
+    private var gridBounds=CGRect.zero
     private let goals=[CGPoint(x:0.53,y:0.10),CGPoint(x:-0.4,y:-0.43),CGPoint(x:0.24,y:0.56),CGPoint(x:-0.55,y:0.24),CGPoint.zero]
     func beginPractice(){
         practicing=true;cursor = .zero;score=0;missUntil=0
@@ -245,10 +247,13 @@ final class Console: UIView {
         let cx = field.midX, cy = field.midY, s = unit, d = down
         let active = mode == .gyro ? amber : mint
         let c = UIGraphicsGetCurrentContext()!
-        c.setFillColor(slate.cgColor)
-        for x in stride(from:field.minX,to:field.maxX,by:19) {
-            for y in stride(from:field.minY+6,to:field.maxY,by:19) {c.fillEllipse(in:CGRect(x:x,y:y,width:1.5,height:1.5))}
+        if field != gridBounds {
+            gridBounds=field;grid=CGMutablePath()
+            for x in stride(from:field.minX,to:field.maxX,by:19) {
+                for y in stride(from:field.minY+6,to:field.maxY,by:19) {grid.addEllipse(in:CGRect(x:x,y:y,width:1.5,height:1.5))}
+            }
         }
+        c.setFillColor(slate.cgColor);c.addPath(grid);c.fillPath()
         if mode == .mouse {
             label("SuprFLy",CGPoint(x:area.minX+47,y:area.minY+20),20,mint,.black)
             if practicing {
@@ -256,7 +261,7 @@ final class Console: UIView {
                 label(score==5 ? "5 of 5  ·  Tap Finish" : "Target  \(score+1) of 5",CGPoint(x:cx,y:field.minY+field.height*0.055),20*s,.white,.bold)
                 label(score==5 ? "Ready for Windows" : "Turn your wrist to aim. Hold the circle to pause.",CGPoint(x:cx,y:field.minY+field.height*0.113),13*s,faded)
             } else {
-                let status = pointer.fitting ? pointer.status : link.hint ?? (CACurrentMediaTime()<bannerUntil ? "Enable controls on your PC" : pointer.status)
+                let status = pointer.fitting || (pointer.precision && !pointer.ready && !link.configured) ? pointer.status : link.hint ?? (CACurrentMediaTime()<bannerUntil ? "Enable controls on your PC" : pointer.status)
                 label(status,CGPoint(x:cx,y:field.minY+field.height*0.083),17*s,.white)
             }
         } else {
@@ -287,7 +292,7 @@ final class Console: UIView {
         }
         for k in keys {
             let pressed = d.contains(k.id), p = k.center, r = k.size.width/2
-            let selected = k.id == "mode\(mode.rawValue-1)" || (k.id == "edit" && editing)
+            let selected = k.id=="practice" || k.id == "mode\(mode.rawValue-1)" || (k.id == "edit" && editing)
             let color = ["B":UIColor.systemPink,"X":UIColor.systemBlue,"Y":amber,"A":mint][k.id] ?? active
             let fill = pressed || selected ? color : slate
             let outline = editing && k.movable ? amber : (k.round ? color.withAlphaComponent(0.6) : UIColor.white.withAlphaComponent(0.10))
