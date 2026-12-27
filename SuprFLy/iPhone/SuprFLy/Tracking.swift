@@ -66,6 +66,14 @@ struct PivotFit {
 struct AirMotion {
     static let names=["Balanced","Steady","Fast"]
     var style=0
+    static func interval(_ stamp:Double,after previous:inout Double)->Double {
+        guard stamp.isFinite && stamp>0 else { previous=0;return -1 }
+        let elapsed=stamp-previous
+        let first=previous==0
+        previous=stamp
+        if first || elapsed<0 || elapsed>0.075 {return -1}
+        return elapsed
+    }
     private var velocity=SIMD3<Float>.zero
     mutating func reset(){ velocity = .zero }
     mutating func filter(_ delta:SIMD3<Float>,_ dt:Double)->SIMD3<Float> {
@@ -103,6 +111,9 @@ struct AirMotion {
         let pos=SIMD3<Int32>(65000,-60000,10)
         let idle=Report.resting(3,pos)
         tests.append(("Menu hold",idle.mouse==pos && idle.buttons==0 && idle.bytes(1).count==12))
+        var previous=0.0
+        let samples=[100.0,100.016,100.016,102.0,102.016].map{interval($0,after:&previous)}
+        tests.append(("Gap recovery",samples[0]<0 && samples[1]>0 && samples[2]==0 && samples[3]<0 && samples[4]>0))
         return tests
     }
     static func intentional(_ x: Double,_ y: Double)->Bool { x*x+y*y >= 144 }
@@ -168,11 +179,10 @@ final class Pointer: NSObject, ARSessionDelegate {
             }
             return}
         airReady=true;lastGood=CACurrentMediaTime()
-        let dt=m.timestamp-sampleTime
-        sampleTime=m.timestamp
+        let dt=AirMotion.interval(m.timestamp,after:&sampleTime)
         guard active,!fitting else{response.reset();speed = .zero;return}
         if dt==0 {return}
-        guard dt>0 && dt<=0.075 else{center();return}
+        guard dt>0 && dt<=0.075 else{response.reset();speed = .zero;carry = .zero;return}
         let v=m.rotationRate,g=m.gravity
         let movement=AirMotion.step(SIMD3(v.x,v.y,v.z),SIMD3(g.x,g.y,g.z),dt)
         speed=response.filter(movement,dt)
